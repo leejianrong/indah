@@ -273,6 +273,11 @@ Or `create_app(cluster_secret=..., peers=PeerConfig(peers="indah-app-headless", 
 The pods need to reach each other on the app's port (a NetworkPolicy that allows pod to pod traffic on it).
 Both secrets and timestamps matter: keep NTP running on the nodes.
 
+**Tested on k3s.** Three replicas behind a ClusterIP Service, no affinity: without the hint 18 of 30
+events were refused with `409 unknown_session`; with it all 30 arrived. Killing the owner gave
+`409 owner_unreachable` after the 2 second timeout. This was one node and no ingress, so it does not show
+how your own ingress or a Cloudflare Tunnel behaves.
+
 ## Shared rate limits
 
 `Limits` (rate limits and the per-address stream cap) count in one process, so N replicas give a visitor N
@@ -296,6 +301,10 @@ count of open streams per address, then live in Redis and every replica draws fr
 - **Keys** start with `<state_namespace>:limits:`. An ACL user needs `EVAL`, `ZADD`, `ZREM`, `ZCARD`,
   `ZREMRANGEBYSCORE`, `ZSCORE`, `HMGET`, `HSET`, `PEXPIRE` and `PING` on them.
 - **The doctor** (`/_indah/doctor`) shows `shared limits` as `ok`, or unavailable with the failure count.
+
+**Tested on k3s with Redis 7.** Three replicas, a limit of 10 events: 10 were allowed through the shared bucket
+where per-pod limits allowed 30, and a cap of 3 streams admitted 3 of 6 (5 per-pod). With Redis stopped no
+request failed and the per-pod limits applied.
 
 The address that is counted is still the one `trusted_proxies` resolves ([Behind a proxy](hosting-network.md)),
 so every replica must trust the same proxies.

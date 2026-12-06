@@ -567,3 +567,36 @@ each chosen for the code as it is:
   already re-opened the stream on `409 owner_unreachable` (IND-197). `protocol_version` stays 1.
 - Not yet run on a real cluster: the tests use two in-process apps (a loopback forwarder) and two real
   servers on `127.0.0.1` and `127.0.0.2`. IND-206's k3s check should add a Cloudflare Tunnel run.
+
+## Amendment (2026-12-07, IND-283): the first run on a real cluster
+
+On 2026-12-05 IND-209 and IND-213 (0.18.0 from PyPI, `indah[redis]`) were run on a single-node k3s with
+three replicas, a ClusterIP Service (kube-proxy picks a pod per connection, so no affinity) and Redis 7. A
+client inside the cluster opened one stream and posted events on fresh connections.
+
+| Check | Result |
+|---|---|
+| 30 events, no route hint (control) | 18 answered `409 unknown_session`; only those that reached the owner worked |
+| 30 events with the hint (peers) | 30 of 30 `200`; the stream delivered all 30 patches |
+| 60 events in a burst, shared limits on (burst 10) | 10 allowed, 50 refused (`429`) |
+| the same burst, shared limits off (control) | 30 allowed: 3 pods times the burst |
+| 6 streams, cap 3 per address | shared: 3 admitted; per-pod: 5 |
+| Redis stopped | no request failed; per-pod limits applied; one warning; the run took 1.0 s instead of 0.5 s (one 250 ms timeout) |
+| the owner pod killed | every event answered `409 owner_unreachable` after the 2 s timeout; the stream dropped, so the shell reopens it |
+
+A first owner-kill run looked fine and was not: the container outlived a forced delete of its Pod for a few
+seconds, so the owner still answered. The check waits until the owner's address stops answering.
+
+What this run does **not** show, and what Q1 still needs:
+
+- **It is not the owner's cluster.** It does not answer Q1 (what fronts the owner's k3s). Where Traefik or
+  ingress-nginx can pin a tab, affinity is simpler and peer forwarding is optional.
+- **One node.** Every pod shared a host, so pod to pod traffic over the overlay between nodes was not tried.
+- **No ingress and no Cloudflare Tunnel.** The client reached the Service directly. A Tunnel run is still
+  open.
+- **A synthetic client**, not the shell in a browser. The shell's reaction to `409` is covered by its own
+  tests (IND-197).
+
+`tests/integration/test_shared_limits_redis.py` now runs the shared bucket and stream cap on a real Redis (the
+CI `redis` job runs it), so the Lua scripts, Redis's clock and key expiry are no longer tested on fakeredis
+alone.

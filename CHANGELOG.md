@@ -11,6 +11,14 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+### Changed
+- **Peer forwarding and shared limits were run on a real cluster** (IND-283): three replicas on k3s with
+  Redis 7, no cookie affinity. Peer forwarding delivered 30 of 30 events where the control lost 18; the
+  shared bucket held one budget across pods; Redis down and the owner killed failed as documented. Results
+  and their limits (one node, no ingress, not the owner's cluster) are in ADR-0043 and `hosting-scale`. A new
+  real-Redis test file covers the shared bucket and stream cap (run with `INDAH_TEST_REDIS_URL`; the CI
+  `redis` job runs it). No code change.
+
 ## [0.18.0] - 2026-11-28
 
 Hosting at scale. Two opt-in pieces for running several replicas: rate limits and stream caps shared through Redis, and peer forwarding so Kubernetes works without cookie affinity. Both are off by default, add no required dependency, and are additive, so `protocol_version` stays 1.
