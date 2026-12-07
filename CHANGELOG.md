@@ -12,6 +12,8 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 ## [Unreleased]
 
 ### Changed
+- `docs/ROADMAP.md`: status after 0.18.0 (IND-288). The docs site and its live examples were checked after
+  0.17.0 and 0.18.0.
 - **Peer forwarding and shared limits were run on a real cluster** (IND-283): three replicas on k3s with
   Redis 7, no cookie affinity. Peer forwarding delivered 30 of 30 events where the control lost 18; the
   shared bucket held one budget across pods; Redis down and the owner killed failed as documented. Results

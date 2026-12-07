@@ -42,6 +42,21 @@ segment), IND-81 (compare language models), IND-57 (ask the documents), IND-66 (
 Next is **0.18.0 "hosting at scale"**: IND-209 (peer forwarder for k8s without affinity) and IND-213
 (shared rate limits across replicas through the backplane). The epic IND-E34 is not started.
 
+## Status after 0.18.0 (2026-12-07)
+
+**0.18.0 "hosting at scale"** shipped on 2026-11-28: IND-213 (shared rate limits and stream caps in Redis,
+opt-in) and IND-209 (peer forwarding for Kubernetes without cookie affinity). IND-283 then ran both on a real
+three-replica k3s with Redis 7 (results in ADR-0043 and `hosting-scale`) and added real-Redis tests for the
+shared limits. The docs site and its live examples were checked after the release (the quickstart example runs
+and responds). Known gaps: file downloads are not forwarded, and nothing has run behind a real ingress, on a
+second node or through a Cloudflare Tunnel (the homelab is not set up yet).
+
+Next, with no decision needed: live embeds for the 11 Studio pages that lack one (IND-289), the shared-limits
+state on the doctor page (IND-290), a rolling-restart test for peer forwarding (IND-291), then a design note
+for forwarding file downloads. Waiting on the owner: ADR-0043 question 1 (what fronts the k3s) and the
+ADR-0053 questions (Timeline step cap, `layout="stable"` default, `Timeline(link=graph)`). The epic IND-E34
+(IND-282) is not started.
+
 ## Decisions (owner, 2026-10-22)
 
 1. Redeploy the Fly gallery when ready (IND-167). Needs `fly auth login` on the machine that deploys.
