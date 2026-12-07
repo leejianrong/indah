@@ -300,7 +300,10 @@ count of open streams per address, then live in Redis and every replica draws fr
 - **A crashed replica frees its stream slots** after 60 seconds; a live one renews them.
 - **Keys** start with `<state_namespace>:limits:`. An ACL user needs `EVAL`, `ZADD`, `ZREM`, `ZCARD`,
   `ZREMRANGEBYSCORE`, `ZSCORE`, `HMGET`, `HSET`, `PEXPIRE` and `PING` on them.
-- **The doctor** (`/_indah/doctor`) shows `shared limits` as `ok`, or unavailable with the failure count.
+- **The doctor** (`/_indah/doctor`) shows `shared limits` with the round trip to Redis in milliseconds, the
+  failure count and the **fallback** count (calls the per-process limit decided instead). Once any call has
+  fallen back, or Redis does not answer a ping, it adds a warning that names the last error's class (never
+  its message or the URL).
 
 **Tested on k3s with Redis 7.** Three replicas, a limit of 10 events: 10 were allowed through the shared bucket
 where per-pod limits allowed 30, and a cap of 3 streams admitted 3 of 6 (5 per-pod). With Redis stopped no

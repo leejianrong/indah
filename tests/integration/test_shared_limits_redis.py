@@ -95,6 +95,11 @@ async def test_a_dead_replicas_slots_expire_and_a_live_ones_are_renewed(replicas
     assert await live.acquire("7.7.7.7", 2) is False
 
 
+async def test_ping_times_a_real_round_trip(replicas):
+    ms = await replicas().ping()
+    assert ms is not None and 0 < ms < 500
+
+
 async def test_health_and_a_dead_server_falls_back(replicas):
     assert await replicas().health() is True
     down = SharedLimits("redis://127.0.0.1:1/0", timeout=0.2, cooldown=30)
@@ -103,5 +108,7 @@ async def test_health_and_a_dead_server_falls_back(replicas):
         assert await down.acquire("1.1.1.1", 1) is None
         assert down.available() is False and down.failures == 1  # one failure, then paused
         assert await down.health() is False
+        assert await down.ping() is None
+        assert down.fallbacks == 2  # the take and the acquire; a ping is not a limited call
     finally:
         await down.close()
