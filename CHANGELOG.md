@@ -11,6 +11,15 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-07
+
+A patch for peer forwarding, plus docs and doctor improvements. Nothing new is required; `protocol_version` stays 1.
+
+### Known limitations
+- File downloads are still not forwarded: a download link that reaches the wrong pod answers 404.
+- Peer forwarding and shared limits were run on one k3s node, not on the owner's cluster (ADR-0043 question 1 is still open).
+- An upload carrying a stale route hint still ends in a `409` that the shell recovers from.
+
 ### Fixed
 - **Peer forwarding: a stale hint on the pod that now owns the tab** (IND-291): after a rollout the tab
   reconnects to a new pod, and an event still carrying the old pod's hint that landed on that new pod was
