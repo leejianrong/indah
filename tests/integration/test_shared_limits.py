@@ -175,3 +175,51 @@ async def test_the_doctor_page_says_how_shared_limits_are_doing():
     assert _shared_text(_shared_limits_facts(shared)).startswith("redis: ok")
     shared._failed(ConnectionError("x"))
     assert "unavailable" in _shared_text(_shared_limits_facts(shared))
+
+
+async def test_fallbacks_count_every_call_that_used_the_local_limiter():
+    shared = _shared(fakeredis.FakeServer(), cooldown=60)
+    assert await shared.take("x", 1.0, 5) == 0.0
+    assert shared.fallbacks == 0 and shared.last_error is None
+    shared._failed(ConnectionError("redis://user:secret@host:6379 refused"))
+    assert await shared.take("x", 1.0, 5) is None  # paused after the failure
+    assert await shared.acquire("1.2.3.4", 2) is None
+    assert shared.fallbacks == 2
+    assert shared.last_error == "ConnectionError"  # the class only: a message can hold a host
+
+
+async def test_ping_measures_the_round_trip_and_a_dead_server_has_none():
+    shared = _shared(fakeredis.FakeServer())
+    ms = await shared.ping()
+    assert ms is not None and 0 <= ms < 1000
+    down = SharedLimits("redis://127.0.0.1:1/0", timeout=0.2)
+    try:
+        assert await down.ping() is None
+    finally:
+        await down.close()
+
+
+async def test_the_doctor_shows_latency_and_warns_after_fallbacks():
+    from indah.doctor import _add_shared_health, _shared_text
+
+    shared = _shared(fakeredis.FakeServer(), cooldown=60)
+    facts = {"settings": {"limits_shared": None}, "warnings": []}
+    await _add_shared_health(facts, None)
+    assert facts["warnings"] == [] and facts["settings"]["limits_shared"] is None
+
+    from indah.doctor import _shared_limits_facts
+
+    facts["settings"]["limits_shared"] = _shared_limits_facts(shared)
+    await _add_shared_health(facts, shared)
+    st = facts["settings"]["limits_shared"]
+    assert st["ping_ms"] is not None and st["fallbacks"] == 0 and facts["warnings"] == []
+    assert "ms" in _shared_text(st) and "0 fallbacks" in _shared_text(st)
+
+    shared._failed(TimeoutError("slow"))
+    await shared.take("x", 1.0, 5)
+    facts["settings"]["limits_shared"] = _shared_limits_facts(shared)
+    facts["warnings"] = []
+    await _add_shared_health(facts, shared)
+    (warning,) = facts["warnings"]
+    assert warning["level"] == "warn" and "per-process" in warning["text"]
+    assert "TimeoutError" in warning["text"] and "slow" not in warning["text"]

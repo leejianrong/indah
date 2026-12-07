@@ -12,6 +12,11 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 ## [Unreleased]
 
 ### Changed
+- **The doctor page shows more about shared limits** (IND-290): the live round trip to Redis in milliseconds,
+  and a count of fallbacks (calls that the per-process limit decided because Redis failed or was paused).
+  After any fallback, or when Redis does not answer a ping, it warns that each replica is counting on its
+  own, with the last error's class name (never its message or the URL). `SharedLimits` gains `ping()`,
+  `fallbacks` and `last_error`. No new setting.
 - **Eleven more live examples in the docs** (IND-289): `start/form`, `start/reactive`, the category and time
   chart axes, choice cards, the timeline, the live slider range, image annotation and the three graph pages
   (styles, keep, frames) now have a "Run it" embed next to the text that explains them. `uv run python

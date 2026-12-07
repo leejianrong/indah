@@ -325,7 +325,12 @@ def _shared_text(facts: dict[str, Any] | None) -> str:
     if facts is None:
         return "off (per process)"
     state = "ok" if facts["available"] else "unavailable, using per-process limits"
-    return f"redis: {state}, {facts['failures']} failures"
+    ping = facts.get("ping_ms")
+    latency = "no answer to a ping" if ping is None else f"{ping:.1f} ms"
+    return (
+        f"redis: {state}, {latency}, {facts['failures']} failures, "
+        f"{facts.get('fallbacks', 0)} fallbacks"
+    )
 
 
 def _shared_limits_facts(shared: Any) -> dict[str, Any] | None:
@@ -337,7 +342,34 @@ def _shared_limits_facts(shared: Any) -> dict[str, Any] | None:
         "available": shared.available(),
         "failures": shared.failures,
         "shared_calls": shared.shared_calls,
+        "fallbacks": shared.fallbacks,
+        "last_error": shared.last_error,
     }
+
+
+async def _add_shared_health(facts: dict[str, Any], shared: Any) -> None:
+    """Shared limits (IND-290): the live round trip to Redis, and a warning once any call has
+    fallen back to the per-process limit (each replica then counts on its own)."""
+    state = facts["settings"].get("limits_shared")
+    if shared is None or state is None:
+        return
+    ping = await shared.ping()
+    state["ping_ms"] = None if ping is None else round(ping, 1)
+    if state["fallbacks"] or ping is None:
+        said = []
+        if state["fallbacks"]:
+            said.append(f"used the per-process limit {state['fallbacks']} times")
+        if ping is None:
+            said.append("does not answer a ping")
+        why = f" (last error: {state['last_error']})" if state.get("last_error") else ""
+        facts["warnings"].insert(
+            0,
+            _warn(
+                f"Shared limits {' and '.join(said)}{why}. Without Redis each replica counts on "
+                "its own, so a visitor's budget is multiplied by the number of replicas. Check "
+                "INDAH_REDIS_URL, the network path and the credentials."
+            ),
+        )
 
 
 def _version() -> str:
@@ -663,6 +695,7 @@ async def handler(request: Request) -> Response:
     facts = collect_facts(request, state)
     await _add_store_health(facts, getattr(state, "state_store", None))
     await _add_peer_facts(facts, getattr(state, "peers", None))
+    await _add_shared_health(facts, getattr(state, "shared_limits", None))
     headers = {
         "Cache-Control": "no-store",
         "X-Robots-Tag": "noindex, nofollow",

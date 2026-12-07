@@ -119,6 +119,8 @@ class SharedLimits:
         self._renewer: asyncio.Task[None] | None = None
         self.failures = 0  # for the doctor page
         self.shared_calls = 0
+        self.fallbacks = 0  # calls answered ``None``: the local limiter decided instead
+        self.last_error: str | None = None  # the class name only; a message can hold a host
 
     # -- failure handling ------------------------------------------------------------------
 
@@ -127,6 +129,7 @@ class SharedLimits:
 
     def _failed(self, exc: BaseException) -> None:
         self.failures += 1
+        self.last_error = type(exc).__name__
         now = self._clock()
         self._down_until = now + self._cooldown
         if now - self._last_warned >= 60:
@@ -139,6 +142,7 @@ class SharedLimits:
 
     async def _call(self, script: str, keys: int, *args: Any) -> Any:
         if not self.available():
+            self.fallbacks += 1
             return None
         try:
             result = await asyncio.wait_for(
@@ -146,6 +150,7 @@ class SharedLimits:
             )
         except Exception as exc:  # a limit never fails a request because Redis did
             self._failed(exc)
+            self.fallbacks += 1
             return None
         self.shared_calls += 1
         return result
@@ -202,6 +207,14 @@ class SharedLimits:
         except Exception:
             return False
         return True
+
+    async def ping(self) -> float | None:
+        """The round trip to Redis in milliseconds, or ``None`` when it does not answer (the doctor
+        page shows it). It does not count as a failure and does not start the pause."""
+        started = time.perf_counter()
+        if not await self.health():
+            return None
+        return (time.perf_counter() - started) * 1000
 
     async def close(self) -> None:
         if self._renewer is not None:
