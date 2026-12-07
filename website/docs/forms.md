@@ -42,7 +42,10 @@ on screen yet: a field shows its error once the person has changed it, so a form
 covered in red.
 
 Type `ada@` into the email box. The error "Enter a valid email address" appears under it and the
-button stays disabled. Finish the address and both clear.
+button stays disabled. Finish the address and both clear. Try it here; `ada@example.org` is a taken address, which shows the
+server-side error:
+
+<indah-live page="start/form"></indah-live>
 
 ## See the state the page sees
 

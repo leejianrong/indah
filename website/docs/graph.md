@@ -93,6 +93,8 @@ centre: a dashed edge is still dashed, and a ringed dot keeps its ring. Add `lay
 layout depends on ids and edges only, so changing a style, a group or the order of the nodes never
 moves a node.
 
+<indah-live page="media/graph-styles"></indah-live>
+
 ```python
 nodes = [{"id": "a", "ring": True}, {"id": "b", "opacity": 0.4, "label_style": "strike"}]
 edges = [{"source": "a", "target": "b", "dash": True}]
@@ -119,6 +121,7 @@ A node sits one layer below its deepest parent. A cycle is broken at its first n
 each layer is ordered to cut crossings. A node far outside the focus window is still a dot.
 
 <indah-live page="media/graph-dag"></indah-live>
+
 ## Play a graph through frames
 
 When a graph changes by moments (years, checkpoints), send the base graph once and a few style patches per
@@ -140,12 +143,16 @@ The browser applies a frame itself. `Timeline(link=graph)` steps the frames loca
 playing sends no events; the index is reported once on a pause, at the end or on a manual step. There can be
 at most 400 frames and 60,000 patch entries in all, and unknown ids raise `ValueError`.
 
+<indah-live page="media/graph-frames"></indah-live>
+
 ## Keep positions when the graph changes
 
 By default a replaced graph is laid out afresh. Pass `update="keep"` and every id the graph already had
 stays exactly where it was (and the viewer's pan and zoom are kept); only new ids are placed, near the
 neighbours they are linked to. Add `transition_ms` (0 to 2,000) to fade new nodes in and ease opacity and
 edge width changes; it does nothing under `prefers-reduced-motion`.
+
+<indah-live page="media/graph-keep"></indah-live>
 
 ```python
 indah.Graph(lambda: grown.value[0], lambda: grown.value[1], update="keep", transition_ms=300)

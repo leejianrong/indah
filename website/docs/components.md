@@ -18,7 +18,7 @@ set shipped so far.
 | `Audio` | a URL, `data:` URI, or raw audio bytes, played with native browser controls |
 
 <details>
-<summary>Try these live (6 examples)</summary>
+<summary>Try these live (7 examples)</summary>
 
 <indah-live page="start/text-roles"></indah-live>
 
@@ -29,6 +29,10 @@ set shipped so far.
 <indah-live page="media/image"></indah-live>
 
 <indah-live page="media/overlay"></indah-live>
+
+Drag a box or click a point on a picture and each one reaches Python, which keeps the list:
+
+<indah-live page="media/annotate"></indah-live>
 
 <indah-live page="media/audio"></indah-live>
 
@@ -55,13 +59,25 @@ set shipped so far.
 | `Date` | a date picker (ISO `YYYY-MM-DD`) |
 
 <details>
-<summary>Try these live (3 examples)</summary>
+<summary>Try these live (6 examples)</summary>
 
 <indah-live page="start/inputs"></indah-live>
 
 <indah-live page="overlays/text-inputs"></indah-live>
 
 <indah-live page="start/live-options"></indah-live>
+
+`min`, `max` and `step` of a `Slider` can be signals or callables, so the track follows data that arrives later:
+
+<indah-live page="media/slider-range"></indah-live>
+
+`ChoiceCards` is a radio group where each option is a card with a sentence of explanation (arrow keys move the choice):
+
+<indah-live page="media/choice-cards"></indah-live>
+
+`Timeline` steps through the moments that exist, however irregular:
+
+<indah-live page="media/timeline"></indah-live>
 
 </details>
 
@@ -150,7 +166,7 @@ pieces out once at a design size, say 1920 by 1080, and indah scales the whole t
 area says so and the rest of the page keeps working.
 
 <details>
-<summary>Try these live (8 examples)</summary>
+<summary>Try these live (16 examples)</summary>
 
 <indah-live page="data/table-classic"></indah-live>
 
@@ -165,6 +181,14 @@ area says so and the rest of the page keeps working.
 A series can be bars or dots, a playhead dims what has not happened yet, a highlight picks out one bar, and a rule marks a target:
 
 <indah-live page="media/chart-kinds"></indah-live>
+
+`x_scale="category"` labels each bar with its name, and `rules`, `bands` and `markers` may be callables, so a threshold line follows a slider:
+
+<indah-live page="media/chart-category"></indah-live>
+
+`x_scale="time"` draws dates for timestamps, `x_integer=True` keeps a count's ticks whole, and `playhead_label` says what the playhead marks:
+
+<indah-live page="media/chart-axes"></indah-live>
 
 A `step` series draws a staircase (`"align": "before"` holds each value up to its x instead of after it). `x_scale` and `y_scale` take `"log"` (a log axis needs positive values and ranges; zero or negative data points are drawn as gaps). `rules` take `x` for a vertical line, `bands` shade an x or y span (`{"x0": 2048, "x1": 4096}`) and `markers` label a point; each list holds at most 12 items and every colour may be `var(--token)`. `indah.chart_rows({"ours": [(0, 120), (3, 96)], "public": [(0, 90)]})` lines up series with different x values into `[[0, 120, 90], [3, 96, None]]`, the sorted union of x with `None` where a series has no point:
 
