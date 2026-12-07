@@ -41,7 +41,9 @@ class Loopback:
         )
         if self.fail:
             raise self.fail
-        app = self.apps[(address, port)]
+        app = self.apps.get((address, port))
+        if app is None:  # a pod that is gone: nothing listens at its address
+            raise ConnectionRefusedError(address)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://p"
         ) as c:
@@ -378,3 +380,95 @@ async def test_the_doctor_page_shows_forwarding_without_secrets(pods):
     assert facts["forwarded"] == 1 and facts["ok"] == 1 and facts["peers_resolved"] == 1
     assert SECRET not in got.text
     assert "127.0.0.2" not in got.text and "pod-b|" not in got.text  # no address, no hint
+
+
+# -- a rolling restart (IND-291): the hint names a pod that has been replaced ----------------------
+
+C = "127.0.0.3"
+
+
+async def test_a_rollout_replaces_the_owner_and_the_tab_recovers_through_a_new_hint(pods):
+    """The whole sequence: the owner goes, an event with its hint fails loudly, the tab reconnects
+    to a new pod (a new session, a new hint), and the next event reaches that pod."""
+    owner, receiver = pods.make(A, "pod-a"), pods.make(B, "pod-b")
+    _owner_session(owner)
+    assert (await _post(receiver, hint=_hint(A))).status_code == 200
+
+    del pods.loop.apps[(A, PORT)]  # the old owner is replaced
+    gone = await _post(receiver, hint=_hint(A))
+    assert gone.status_code == 409 and gone.json()["error"] == "owner_unreachable"
+
+    new_owner = pods.make(C, "pod-c")  # the shell reopens the stream and lands here
+    handle, queue = _owner_session(new_owner)
+    again = await _post(receiver, hint=new_owner.state.route_hint.wire("pod-c")["hint"])
+    assert again.status_code == 200 and again.json() == {"ok": True}
+    assert handle.session.snapshot()["children"][1]["props"]["text"] == "1"
+    assert queue.get_nowait() is not None
+    assert pods.loop.calls[-1]["to"] == (C, PORT)
+
+
+async def test_a_stale_hint_that_reaches_the_new_owner_is_handled_there(pods):
+    """The tab reconnected to pod C, then an event still carrying pod A's hint lands on C itself.
+    C holds the session with a live stream, so it runs the click; it does not send it to A."""
+    pods.make(A, "pod-a")
+    new_owner = pods.make(C, "pod-c")
+    handle, queue = _owner_session(new_owner)
+    del pods.loop.apps[(A, PORT)]
+    reply = await _post(new_owner, hint=_hint(A))
+    assert reply.status_code == 200 and reply.json() == {"ok": True}
+    assert pods.loop.calls == []  # nothing was forwarded
+    assert handle.session.snapshot()["children"][1]["props"]["text"] == "1"
+
+
+async def test_a_replaced_pods_address_reused_by_another_pod_delivers_nothing_to_it(pods):
+    """Pod IPs are recycled. The hint names an address that now belongs to a pod that never held
+    this tab: it refuses (409 unknown_session), runs nothing, and its own tabs are untouched."""
+    pods.make(A, "pod-a")
+    receiver = pods.make(B, "pod-b")
+    newcomer = pods.make(C, "pod-c")
+    other, queue = _owner_session(newcomer, sid="someone-else")
+    pods.loop.apps[(C, PORT)] = newcomer
+    reply = await _post(receiver, hint=_hint(C))  # a hint minted for the pod that used to be at C
+    assert reply.status_code == 409 and reply.json()["error"] == "unknown_session"
+    assert pods.log == []
+    assert other.session.snapshot()["children"][1]["props"]["text"] == "0"
+    assert queue.empty()
+
+
+async def test_a_stale_hint_on_a_secure_app_is_handled_locally_only_for_the_signed_owner(
+    pods, monkeypatch
+):
+    people = {
+        "alice": Principal(id="alice", roles={"admin"}),
+        "bob": Principal(id="bob", roles={"admin"}),
+    }
+
+    def who(request):
+        return people.get(request.headers.get("x-user", ""))
+
+    def secure_pod(address, node):
+        monkeypatch.setenv("INDAH_NODE", node)
+        return create_app(
+            session_factory=_factory(pods.log),
+            secure=True,
+            secret="s" * 40,
+            auth=who,
+            cluster_secret=SECRET,
+            peers=PeerConfig(peers="self", address=address, port=PORT, forwarder=pods.loop),
+        )
+
+    new_owner = secure_pod(C, "pod-c")
+    pods.loop.apps[(C, PORT)] = new_owner
+    token = new_owner.state.signer.mint(people["alice"])
+    sid = token.split(".")[0]
+    new_owner.state.store.get_or_create(sid, ConnectionInfo(user=people["alice"])).hub.subscribe()
+
+    async with _client(new_owner) as c:
+        stale = {"X-Indah-Route": _hint(A), "X-User": "alice"}  # A is gone: it must not be dialled
+        mine = await c.post("/api/event", json=_event(token), headers=stale)
+        # bob presents alice's signed id: it does not verify for him, so it is not "held here"
+        # for him, the forward is attempted (A is gone: owner_unreachable) and nothing runs
+        theirs = await c.post("/api/event", json=_event(token), headers={**stale, "X-User": "bob"})
+    assert mine.status_code == 200 and pods.log == [("alice", 0)]
+    assert theirs.status_code == 409 and theirs.json()["error"] == "owner_unreachable"
+    assert [c["to"] for c in pods.loop.calls] == [(A, PORT)]  # only bob's was sent, and refused
