@@ -2067,7 +2067,7 @@ async def _event(request: Request) -> JSONResponse:
     if not event.sid and not request.app.state.secure:
         if not isinstance(request.app.state.store, SharedSessionStore):
             return _denied(400, "session id required")
-    sent_on = await _forward_if_needed(request, "event", body)
+    sent_on = await _forward_if_needed(request, "event", body, event.sid)
     if sent_on is not None:
         return sent_on
     handle, denied, principal = await _open_session(request, event.sid, create=False)
@@ -2163,13 +2163,33 @@ async def _upload(request: Request) -> JSONResponse:
 _MULTIPART_OVERHEAD = 64 * 1024  # form framing around the largest allowed file
 
 
-async def _forward_if_needed(request: Request, kind: str, body: bytes) -> Response | None:
+def _holds_stream_here(state: Any, sid: str | None, principal: Principal | None) -> bool:
+    """Does this pod already hold the tab's session with its stream open? A hint can be stale (the
+    tab reconnected here after a rollout while an event still carried the old pod's hint); the
+    session is the truth, so the event runs here exactly as it would with no hint at all."""
+    if not sid:
+        return False
+    if state.secure:
+        if principal is None:
+            return False
+        sid = state.signer.verify(sid, principal)
+        if sid is None:
+            return False
+    handle = state.store.get(sid)
+    return handle is not None and handle.hub.subscriber_count > 0
+
+
+async def _forward_if_needed(
+    request: Request, kind: str, body: bytes, sid: str | None = None
+) -> Response | None:
     """Send this event or upload to the pod that holds the tab's stream (IND-209), or ``None``.
 
     ``None`` means handle it here: forwarding is off, the request already is a forward, or the hint
-    is absent, bad or names this pod. The caller is authenticated first (a forward carries that
-    fresh principal) and the rate limit already ran in the middleware: it counts at the receiver
-    only. One attempt, a short timeout, no retry: an event is not idempotent."""
+    is absent, bad or names this pod, or this pod already holds the tab's stream (``sid``, known for
+    events; an upload carries its id inside the form, so a stale hint there is still forwarded and
+    answers ``409`` for the shell to recover from). The caller is authenticated first (a forward
+    carries that fresh principal) and the rate limit already ran in the middleware: it counts at the
+    receiver only. One attempt, a short timeout, no retry: an event is not idempotent."""
     state = request.app.state
     peers = state.peers
     if peers is None or request.scope.get("indah_forwarded"):
@@ -2180,6 +2200,8 @@ async def _forward_if_needed(request: Request, kind: str, body: bytes) -> Respon
     principal = await authenticate(request, state.auth)
     if state.secure and principal is None:
         return _denied(401, "unauthenticated")
+    if _holds_stream_here(state, sid, principal):
+        return None
     blob = principal_blob(principal)
     stamp, nonce = str(int(time.time())), secrets.token_hex(8)
     content_type = request.headers.get("content-type", "")

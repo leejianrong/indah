@@ -265,6 +265,11 @@ Or `create_app(cluster_secret=..., peers=PeerConfig(peers="indah-app-headless", 
   (2 seconds) gives `409 owner_unreachable`; the tab opens a new stream, which a live pod answers, and
   `ctx.persist` restores its state. An owner whose tab has already moved answers `409` as well, so a
   click is never silently lost.
+- **A rollout is handled.** A tab whose owner was replaced gets `409 owner_unreachable` (or
+  `unknown_session` when a new pod took the old address), reopens its stream on a live pod and carries
+  that pod's hint from then on. An event that still carries the old hint but reaches the pod now holding
+  the tab's stream runs there, without a forward. (An upload is the exception: its session id is inside
+  the form, so a stale hint on an upload is still forwarded and the tab recovers the same way.)
 - **Not forwarded yet:** file downloads. A download link must be opened on the pod that made it (it needs
   cookie affinity, or one replica); a misrouted link answers `404`.
 - **The doctor** shows the peers resolved and the forwarded, ok, failed, received and refused counts. A

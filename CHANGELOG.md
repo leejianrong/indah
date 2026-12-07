@@ -11,6 +11,15 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+### Fixed
+- **Peer forwarding: a stale hint on the pod that now owns the tab** (IND-291): after a rollout the tab
+  reconnects to a new pod, and an event still carrying the old pod's hint that landed on that new pod was
+  sent to the old address and answered `409 owner_unreachable`, losing the click. A pod that already holds
+  the tab's session with its stream open now runs the event itself, as it would with no hint (a signed
+  session id on a secure app must verify for the caller). Uploads are unchanged: their session id is inside
+  the form, so a stale hint there still ends in a `409` the shell recovers from. New tests cover a whole
+  rollout (owner replaced, loud failure, reconnect, new hint) and an address reused by another pod.
+
 ### Changed
 - **The doctor page shows more about shared limits** (IND-290): the live round trip to Redis in milliseconds,
   and a count of fallbacks (calls that the per-process limit decided because Redis failed or was paused).
