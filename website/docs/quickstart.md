@@ -65,6 +65,10 @@ JavaScript off you still see the example's source and summary, without the butto
 Move a slider and the text changes. Only the `Text` that reads `total` is updated; the sliders
 and the layout are not sent again.
 
+The same idea with one signal and one derived value:
+
+<indah-live page="start/reactive"></indah-live>
+
 ## Launching in each environment
 
 === "Colab / Runpod"
