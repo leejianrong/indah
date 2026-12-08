@@ -56,7 +56,7 @@ re-run after they came back). It carries IND-291 (a stale route hint on the pod 
 the click after a rollout), IND-290 (Redis latency and fallbacks on the doctor page), IND-289 (11 more live
 docs embeds) and the k3s results. The gallery was redeployed (23 of 23) and the docs quickstart runs.
 
-Next, with no decision needed: a design note for forwarding file downloads. Waiting on the owner: ADR-0043
+Next: forwarding file downloads (ADR-0054, in review). Waiting on the owner: ADR-0043
 question 1 (what fronts the k3s) and the ADR-0053 questions (Timeline step cap, `layout="stable"` default,
 `Timeline(link=graph)`). The epic IND-E34 (IND-282) is not started.
 

@@ -11,11 +11,13 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
-### Changed
-- **Design note for forwarding file downloads** (ADR-0054, Proposed): how a download link that reaches the
-  wrong pod could be served with peer forwarding (a `file` forward kind, the owner re-checks the caller, a
-  buffered relay with a size cap), what it rejects (Redis blobs, redirects) and three questions for the owner.
-  Nothing is built; downloads still need cookie affinity or one replica.
+### Added
+- **File downloads are forwarded between replicas** (ADR-0054): with peer forwarding on, a download link
+  that reaches a pod that does not hold the session is fetched from the pod that does, which checks the
+  caller again, and relayed with its filename and type. A file over 32 MB answers `413`, an unreachable
+  owner `409 owner_unreachable`, a lost session `404`. The wait is up to 30 seconds (an event keeps 2).
+  No new setting; `protocol_version` stays 1. **Changed for custom forwarders:** `Forwarder.forward` now
+  returns `(status, body, headers)` and accepts `max_reply` and `timeout`; `HttpForwarder` does both.
 
 ## [0.18.1] - 2026-12-07
 
