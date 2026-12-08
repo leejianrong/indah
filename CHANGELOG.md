@@ -11,6 +11,18 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-08
+
+File downloads now work with peer forwarding, so a Kubernetes deployment without cookie affinity no longer loses them. Off unless peer forwarding is on, no new setting, and additive on the wire, so `protocol_version` stays 1.
+
+### Known limitations
+- A forwarded download is buffered and capped at 32 MB (`413` above it); use cookie affinity for larger files.
+- Peer forwarding, shared limits and forwarded downloads were run on one k3s node with a synthetic client, not on the owner's cluster, behind a real ingress or through a Cloudflare Tunnel (ADR-0043 question 1 is still open).
+- An upload carrying a stale route hint still ends in a `409` that the shell recovers from.
+
+### Upgrading
+- Only if you wrote your own `Forwarder` for `PeerConfig(forwarder=...)`: `forward()` now returns `(status, body, headers)` instead of `(status, body)` and accepts the keywords `max_reply` and `timeout`; raise `indah.forward.ReplyTooLarge` for a reply over `max_reply`. The built-in `HttpForwarder` already does.
+
 ### Fixed
 - **A download's filename can no longer break its header** (IND-292): the name went into `Content-Disposition`
   as given, so a quote or a line break changed the header, and a name with a character outside latin-1
