@@ -270,8 +270,12 @@ Or `create_app(cluster_secret=..., peers=PeerConfig(peers="indah-app-headless", 
   that pod's hint from then on. An event that still carries the old hint but reaches the pod now holding
   the tab's stream runs there, without a forward. (An upload is the exception: its session id is inside
   the form, so a stale hint on an upload is still forwarded and the tab recovers the same way.)
-- **Not forwarded yet:** file downloads. A download link must be opened on the pod that made it (it needs
-  cookie affinity, or one replica); a misrouted link answers `404`.
+- **Downloads are forwarded too.** A download link carries the same signed hint (`?r=`). A pod that does not
+  hold the session fetches the file from the pod that does and relays it with its filename and type. The
+  owner checks the caller again, so a pod cannot be used to read another user's file. A file over 32 MB
+  answers `413` (use cookie affinity for files that big), an owner that is gone answers `409
+  owner_unreachable`, and a session the owner lost answers `404`. The wait is up to 30 seconds, not the
+  2 seconds an event gets.
 - **The doctor** shows the peers resolved and the forwarded, ok, failed, received and refused counts. A
   rising `refused` means a secret or clock mismatch.
 

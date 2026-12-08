@@ -52,7 +52,10 @@ FORWARD_WINDOW = 30.0
 FORWARD_PATH = "/_indah/forward"
 DEFAULT_PORT = 8000
 DEFAULT_TIMEOUT = 2.0
-MAX_REPLY = 1_000_000  # a reply is a few bytes of JSON; refuse anything larger
+MAX_REPLY = 1_000_000  # an event's reply is a few bytes of JSON; refuse anything larger
+MAX_FILE_REPLY = 32 * 1024 * 1024  # a forwarded download (ADR-0054): just above the upload default
+FILE_TIMEOUT = 30.0
+_HEAD_ROOM = 16_384  # the status line and headers do not count against a reply
 _HINT_TAG = b"indah-route-v1\n"
 _FORWARD_TAG = b"indah-forward-v1\n"
 
@@ -176,12 +179,27 @@ class ReplayCache:
         return False
 
 
+class ReplyTooLarge(ValueError):
+    """The peer's reply is longer than the caller allowed."""
+
+
 class Forwarder(Protocol):
-    """Sends one request to a peer and returns ``(status, body)``; raises when it cannot."""
+    """Sends one request to a peer and returns ``(status, body, headers)`` (header names lower
+    case); raises when it cannot. ``max_reply`` and ``timeout`` override the defaults for one call
+    (a download needs more room and time than an event); a reply over ``max_reply`` raises
+    :class:`ReplyTooLarge`."""
 
     async def forward(
-        self, address: str, port: int, path: str, headers: Mapping[str, str], body: bytes
-    ) -> tuple[int, bytes]: ...
+        self,
+        address: str,
+        port: int,
+        path: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        *,
+        max_reply: int = MAX_REPLY,
+        timeout: float | None = None,
+    ) -> tuple[int, bytes, Mapping[str, str]]: ...
 
 
 class HttpForwarder:
@@ -196,13 +214,28 @@ class HttpForwarder:
         self.timeout = timeout
 
     async def forward(
-        self, address: str, port: int, path: str, headers: Mapping[str, str], body: bytes
-    ) -> tuple[int, bytes]:
-        return await asyncio.wait_for(self._post(address, port, path, headers, body), self.timeout)
+        self,
+        address: str,
+        port: int,
+        path: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        *,
+        max_reply: int = MAX_REPLY,
+        timeout: float | None = None,
+    ) -> tuple[int, bytes, Mapping[str, str]]:
+        call = self._post(address, port, path, headers, body, max_reply)
+        return await asyncio.wait_for(call, self.timeout if timeout is None else timeout)
 
     async def _post(
-        self, address: str, port: int, path: str, headers: Mapping[str, str], body: bytes
-    ) -> tuple[int, bytes]:
+        self,
+        address: str,
+        port: int,
+        path: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        max_reply: int,
+    ) -> tuple[int, bytes, Mapping[str, str]]:
         host = f"[{address}]" if ":" in address else address
         lines = [f"POST {path} HTTP/1.1", f"Host: {host}:{port}", "Connection: close"]
         lines.append(f"Content-Length: {len(body)}")
@@ -217,8 +250,8 @@ class HttpForwarder:
             raw = b""
             while chunk := await reader.read(65536):  # read() is "what has arrived", not "to EOF"
                 raw += chunk
-                if len(raw) > MAX_REPLY:
-                    raise ValueError("the peer's reply is too large")
+                if len(raw) > max_reply + _HEAD_ROOM:
+                    raise ReplyTooLarge("the peer's reply is too large")
         finally:
             writer.close()
         head, _, rest = raw.partition(b"\r\n\r\n")
@@ -231,7 +264,9 @@ class HttpForwarder:
         }
         if reply.get("transfer-encoding", "").lower() == "chunked":
             rest = _dechunk(rest)
-        return int(parts[1]), rest
+        if len(rest) > max_reply:
+            raise ReplyTooLarge("the peer's reply is too large")
+        return int(parts[1]), rest, reply
 
 
 def _dechunk(data: bytes) -> bytes:

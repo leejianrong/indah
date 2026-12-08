@@ -42,7 +42,7 @@ async def test_it_posts_and_reads_a_content_length_reply():
         b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nContent-Type: application/json\r\n\r\n" + body
     )
     async with server:
-        status, reply = await HttpForwarder(2).forward(
+        status, reply, _ = await HttpForwarder(2).forward(
             "127.0.0.1", port, "/_indah/forward", {"X-Indah-Forward-Kind": "event"}, b"{}"
         )
     assert (status, reply) == (200, body)
@@ -65,7 +65,7 @@ async def test_a_reply_that_arrives_in_pieces_is_read_whole():
     server = await asyncio.start_server(handle, "127.0.0.1", 0)
     async with server:
         port = server.sockets[0].getsockname()[1]
-        status, reply = await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
+        status, reply, _ = await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
     assert (status, reply) == (200, b'{"ok":true}')
 
 
@@ -75,7 +75,7 @@ async def test_it_reads_a_chunked_reply():
         b'5\r\n{"ok"\r\n7\r\n:false}\r\n0\r\n\r\n'
     )
     async with server:
-        status, reply = await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
+        status, reply, _ = await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
     assert status == 409 and reply == b'{"ok":false}'
 
 
@@ -84,7 +84,7 @@ async def test_it_does_not_follow_redirects():
         b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n"
     )
     async with server:
-        status, _ = await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
+        status, _, _ = await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
     assert status == 302 and len(seen) == 1
 
 
@@ -169,6 +169,66 @@ def test_two_real_servers_forward_an_event_over_http(monkeypatch):
             timeout=5,
         )
         assert gone.status_code == 409 and gone.json()["error"] == "owner_unreachable"
+    finally:
+        owner.stop()
+        receiver.stop()
+
+
+async def test_a_large_reply_and_its_headers_come_back_when_the_caller_allows_it():
+    body = b"x" * 3_000_000
+    server, port, _ = await _serve(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\nContent-Type: text/csv\r\n"
+        b'Content-Disposition: attachment; filename="a.csv"\r\n\r\n' + body
+    )
+    async with server:
+        status, reply, headers = await HttpForwarder(2).forward(
+            "127.0.0.1", port, "/p", {}, b"", max_reply=4_000_000, timeout=10
+        )
+    assert (status, len(reply)) == (200, 3_000_000)
+    assert headers["content-type"] == "text/csv"
+    assert headers["content-disposition"] == 'attachment; filename="a.csv"'
+
+
+async def test_a_reply_over_the_callers_limit_is_refused_not_cut():
+    from indah.forward import ReplyTooLarge
+
+    server, port, _ = await _serve(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3000000\r\n\r\n" + b"x" * 3_000_000
+    )
+    async with server:
+        with pytest.raises(ReplyTooLarge):  # the default 1 MB limit still holds for an event
+            await HttpForwarder(2).forward("127.0.0.1", port, "/p", {}, b"")
+
+
+def test_two_real_servers_serve_a_download_that_lands_on_the_wrong_pod(monkeypatch):
+    """A 2 MB file made on 127.0.0.1 is fetched through 127.0.0.2 with its headers intact."""
+    for name in ("FLY_MACHINE_ID", "INDAH_PEERS", "INDAH_CLUSTER_SECRET", "INDAH_ROUTE_HINT"):
+        monkeypatch.delenv(name, raising=False)
+    port = _free_port()
+
+    def make(address):
+        return create_app(
+            session_factory=lambda ctx: Session(Column(children=[Text("x")])),
+            cluster_secret=SECRET,
+            peers=PeerConfig(peers="self", address=address, port=port),
+        )
+
+    owner_app, recv_app = make("127.0.0.1"), make("127.0.0.2")
+    try:
+        owner = launch(owner_app, port=port, host="127.0.0.1", block=False, open_inline=False)
+        receiver = launch(recv_app, port=port, host="127.0.0.2", block=False, open_inline=False)
+    except OSError:
+        pytest.skip("this machine cannot bind 127.0.0.2")
+    try:
+        handle = owner_app.state.store.get_or_create("tab-1", ConnectionInfo())
+        data = bytes(range(256)) * 8192  # 2 MB
+        url = handle.session.serve_file(data, filename="big.bin", media_type="application/zip")
+        hint = sign_hint(SECRET.encode(), "127.0.0.1", port, time.time())
+        got = httpx.get(f"{receiver.url}/{url.split('?')[0]}?r={hint}", timeout=10)
+        assert got.status_code == 200 and got.content == data
+        assert got.headers["content-type"] == "application/zip"
+        assert got.headers["content-disposition"] == 'attachment; filename="big.bin"'
+        assert recv_app.state.peers.stats["ok"] == 1
     finally:
         owner.stop()
         receiver.stop()

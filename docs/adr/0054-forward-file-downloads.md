@@ -1,6 +1,6 @@
 # ADR-0054: Forwarding file downloads between replicas
 
-- Status: **Proposed** 2026-12-08 (a design note; nothing is built)
+- Status: **Accepted** 2026-12-08 (owner: build it, with the answers below)
 - Date: 2026-12-08
 - Deciders: Jian (owner)
 - Builds on: ADR-0017 (file-out), ADR-0043 (multi-replica, Tier C), IND-209 (peer forwarding)
@@ -104,18 +104,21 @@ copy but needs a response-streaming forwarder and backpressure handling; it can 
 6. Real sockets on `127.0.0.1` and `127.0.0.2`, as the event tests do. Then a re-run on the k3s from IND-283
    with a download that lands on a non-owner pod (the control, today, is `404`).
 
-## Open questions for the owner
+## Decisions (owner, 2026-12-08)
 
-1. **Size and time.** What is the largest download peer forwarding should support, and how long may it take?
-   Proposal: buffer up to **64 MB** with a **30 second** budget for kind `file`, both fixed constants, not new
-   settings. If you serve larger files, say so: that is the case for streaming now rather than later.
-2. **Do it at all?** It is about 1.5 KB of Python plus tests. If the homelab ends up on Traefik with cookie
-   affinity (ADR-0043 question 1), downloads work without it. Building it first costs little and removes the
-   gap for the Cloudflare Tunnel case, where there is no affinity. I recommend building it.
-3. **Status of a stale link.** Should a link for a session the owner lost answer `404` (proposal) or the
-   JSON `409 unknown_session` that the Fly path uses? `404` is what a browser user expects of a missing file.
+1. **Build it.** The owner accepted the recommendation.
+2. **Size and time: 32 MB and 30 seconds**, fixed constants for kind `file` only (`MAX_FILE_REPLY`,
+   `FILE_TIMEOUT` in `forward.py`), not settings. It is a little above the 25 MB upload default, and the
+   receiver holds one copy per download in flight, so a lower cap than the 64 MB first proposed. Above it:
+   `413` and a message; streaming is the next step if larger files are needed.
+3. **A session the owner lost answers `404`**, not the Fly path's JSON `409`. `409` is kept for an owner
+   that cannot be reached.
+
+Built as proposed. `Forwarder.forward` now returns `(status, body, headers)` and takes optional `max_reply`
+and `timeout`; a reply over the limit raises `ReplyTooLarge`. `_file` splits into a lookup, `_serve_file`
+(shared by the local and the forwarded path), and `_forward_file`.
 
 ## Effect on size and compatibility
 
 Wire protocol unchanged, no new setting, no new dependency, off unless peer forwarding is on. The Python
-source budget (725,000) has room for it; check `make size` in the PR and say so if it does not.
+source budget is checked in the PR (`make size`).

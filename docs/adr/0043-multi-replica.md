@@ -561,8 +561,8 @@ each chosen for the code as it is:
   hint whose address is not (yet) in the list would 409 a brand-new owner's tabs. The signature, the
   private-address rule and the port are the guard; `INDAH_PEERS` turns the feature on and feeds the doctor's
   peer count.
-- **File downloads are not forwarded** (`api/file` GET): left as a known limitation, documented. Tier A
-  affinity or one replica serves them.
+- **File downloads are not forwarded** (`api/file` GET) in 0.18.0 and 0.18.1: a known limitation, closed by
+  ADR-0054. Until then Tier A affinity or one replica serves them.
 - **The shell needed no change**: it already stored `route` and sent `X-Indah-Route` for any transport, and
   already re-opened the stream on `409 owner_unreachable` (IND-197). `protocol_version` stays 1.
 - Not yet run on a real cluster: the tests use two in-process apps (a loopback forwarder) and two real

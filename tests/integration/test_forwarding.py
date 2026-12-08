@@ -35,9 +35,15 @@ class Loopback:
         self.calls: list[dict] = []
         self.fail: Exception | None = None
 
-    async def forward(self, address, port, path, headers, body):
+    async def forward(self, address, port, path, headers, body, **limits):
         self.calls.append(
-            {"to": (address, port), "path": path, "headers": dict(headers), "body": body}
+            {
+                "to": (address, port),
+                "path": path,
+                "headers": dict(headers),
+                "body": body,
+                "limits": limits,
+            }
         )
         if self.fail:
             raise self.fail
@@ -48,7 +54,7 @@ class Loopback:
             transport=httpx.ASGITransport(app=app), base_url="http://p"
         ) as c:
             r = await c.post(path, content=body, headers=dict(headers))
-        return r.status_code, r.content
+        return r.status_code, r.content, dict(r.headers)
 
 
 def _factory(log: list):
@@ -472,3 +478,107 @@ async def test_a_stale_hint_on_a_secure_app_is_handled_locally_only_for_the_sign
     assert mine.status_code == 200 and pods.log == [("alice", 0)]
     assert theirs.status_code == 409 and theirs.json()["error"] == "owner_unreachable"
     assert [c["to"] for c in pods.loop.calls] == [(A, PORT)]  # only bob's was sent, and refused
+
+
+# -- file downloads (ADR-0054) ------------------------------------------------------------------
+
+
+def _file_on(owner, data=b"hello", sid="t1", user=None, name="a.txt", kind="text/plain"):
+    handle, _stream = _owner_session(owner, sid, user)
+    url = handle.session.serve_file(data, filename=name, media_type=kind)
+    return "/" + url.split("?")[0]
+
+
+async def _get(app, path, hint=None, headers=None):
+    async with _client(app) as c:
+        suffix = f"?r={hint}" if hint else ""
+        return await c.get(path + suffix, headers=headers or {})
+
+
+async def test_a_download_that_lands_on_the_wrong_pod_is_served_by_the_owner(pods):
+    owner, other = pods.make(A, "pod-a"), pods.make(B, "pod-b")
+    path = _file_on(owner, b"col\n1\n", name="out.csv", kind="text/csv")
+    r = await _get(other, path, _hint(A))
+    assert r.status_code == 200 and r.content == b"col\n1\n"
+    assert r.headers["content-type"].startswith("text/csv")
+    assert r.headers["content-disposition"] == 'attachment; filename="out.csv"'
+    (call,) = pods.loop.calls
+    assert call["to"] == (A, PORT) and call["headers"]["X-Indah-Forward-Kind"] == "file"
+    assert call["body"] == path.removeprefix("/api/file/").encode()
+
+
+async def test_a_pod_that_holds_the_session_serves_its_own_download_without_a_call(pods):
+    owner = pods.make(A, "pod-a")
+    path = _file_on(owner)
+    r = await _get(owner, path, _hint(B))
+    assert r.status_code == 200 and r.content == b"hello" and pods.loop.calls == []
+
+
+async def test_a_download_with_no_or_a_bad_hint_is_not_forwarded(pods):
+    owner, other = pods.make(A, "pod-a"), pods.make(B, "pod-b")
+    path = _file_on(owner)
+    bad = [None, "junk", _hint("8.8.8.8"), _hint(A, port=PORT + 1), _hint(A)[:-3] + "AAA"]
+    for hint in bad:
+        assert (await _get(other, path, hint)).status_code == 404
+    assert pods.loop.calls == []
+
+
+async def test_a_secure_download_is_only_for_the_owner_of_the_session(pods, monkeypatch):
+    people = {"alice": Principal(id="alice"), "bob": Principal(id="bob")}
+
+    def who(request):
+        return people.get(request.headers.get("x-user", ""))
+
+    def build(address, node):
+        monkeypatch.setenv("INDAH_NODE", node)
+        app = create_app(
+            session_factory=_factory(pods.log),
+            secure=True,
+            secret="s" * 40,
+            auth=who,
+            cluster_secret=SECRET,
+            peers=PeerConfig(peers="self", address=address, port=PORT, forwarder=pods.loop),
+        )
+        pods.loop.apps[(address, PORT)] = app
+        return app
+
+    owner, other = build(A, "pod-a"), build(B, "pod-b")
+    path = _file_on(owner, user=people["alice"])
+    anon = await _get(other, path, _hint(A))
+    bob = await _get(other, path, _hint(A), {"X-User": "bob"})
+    alice = await _get(other, path, _hint(A), {"X-User": "alice"})
+    assert (anon.status_code, bob.status_code, alice.status_code) == (401, 404, 200)
+    assert bob.content == b"" and alice.content == b"hello"
+    assert len(pods.loop.calls) == 2  # the anonymous one never left the receiver
+
+
+async def test_a_download_forward_is_signed_once_and_for_that_file_only(pods):
+    owner = pods.make(A, "pod-a")
+    path = _file_on(owner)
+    ref = path.removeprefix("/api/file/").encode()
+    other = ref.rsplit(b"/", 1)[0] + b"/not-the-token"
+    ok = await _forward_to(owner, kind="file", body=ref, content_type="text/plain")
+    again = await _forward_to(owner, kind="file", body=ref, content_type="text/plain")
+    wrong = await _forward_to(owner, kind="file", body=other, content_type="text/plain", nonce="n2")
+    assert (ok.status_code, ok.content) == (200, b"hello")
+    assert again.status_code == 403 and wrong.status_code == 404
+
+
+async def test_a_download_over_the_cap_is_413_not_a_truncated_file(pods, monkeypatch):
+    import indah.app as app_module
+
+    monkeypatch.setattr(app_module, "MAX_FILE_REPLY", 10)
+    owner, other = pods.make(A, "pod-a"), pods.make(B, "pod-b")
+    path = _file_on(owner, b"x" * 11)
+    assert (await _get(other, path, _hint(A))).status_code == 413
+    assert pods.loop.calls[0]["limits"]["max_reply"] == 10
+
+
+async def test_a_download_whose_owner_is_gone_or_lost_it_fails_plainly(pods):
+    owner, other = pods.make(A, "pod-a"), pods.make(B, "pod-b")
+    path = _file_on(owner)
+    lost = await _get(other, path.replace("/t1/", "/zz9/"), _hint(A))
+    pods.loop.apps.pop((A, PORT))
+    gone = await _get(other, path, _hint(A))
+    assert lost.status_code == 404
+    assert gone.status_code == 409 and gone.json()["error"] == "owner_unreachable"

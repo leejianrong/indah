@@ -114,9 +114,12 @@ from .drain import Drain, chain_sigterm
 from .env import Environment, detect_environment
 from .envconfig import UNSET, EnvConfig
 from .forward import (
+    FILE_TIMEOUT,
     FORWARD_PATH,
     FORWARD_WINDOW,
+    MAX_FILE_REPLY,
     PeerConfig,
+    ReplyTooLarge,
     forward_signature,
     principal_blob,
     principal_from_blob,
@@ -2179,6 +2182,33 @@ def _holds_stream_here(state: Any, sid: str | None, principal: Principal | None)
     return handle is not None and handle.hub.subscriber_count > 0
 
 
+def _forward_headers(
+    state: Any, kind: str, content_type: str, body: bytes, principal: Principal | None
+) -> dict[str, str]:
+    """The signed headers of one forward: timestamp, nonce, sender, kind and the caller."""
+    blob = principal_blob(principal)
+    stamp, nonce = str(int(time.time())), secrets.token_hex(8)
+    signature = forward_signature(
+        state.peers.key,
+        timestamp=stamp,
+        nonce=nonce,
+        sender=state.node,
+        kind=kind,
+        content_type=content_type,
+        body=body,
+        blob=blob,
+    )
+    return {
+        "Content-Type": content_type,
+        "X-Indah-Forward-Ts": stamp,
+        "X-Indah-Forward-Nonce": nonce,
+        "X-Indah-Forward-Sender": state.node,
+        "X-Indah-Forward-Kind": kind,
+        "X-Indah-Forward-Principal": blob,
+        "X-Indah-Forward-Sig": signature,
+    }
+
+
 async def _forward_if_needed(
     request: Request, kind: str, body: bytes, sid: str | None = None
 ) -> Response | None:
@@ -2202,31 +2232,12 @@ async def _forward_if_needed(
         return _denied(401, "unauthenticated")
     if _holds_stream_here(state, sid, principal):
         return None
-    blob = principal_blob(principal)
-    stamp, nonce = str(int(time.time())), secrets.token_hex(8)
-    content_type = request.headers.get("content-type", "")
-    signature = forward_signature(
-        peers.key,
-        timestamp=stamp,
-        nonce=nonce,
-        sender=state.node,
-        kind=kind,
-        content_type=content_type,
-        body=body,
-        blob=blob,
+    headers = _forward_headers(
+        state, kind, request.headers.get("content-type", ""), body, principal
     )
-    headers = {
-        "Content-Type": content_type,
-        "X-Indah-Forward-Ts": stamp,
-        "X-Indah-Forward-Nonce": nonce,
-        "X-Indah-Forward-Sender": state.node,
-        "X-Indah-Forward-Kind": kind,
-        "X-Indah-Forward-Principal": blob,
-        "X-Indah-Forward-Sig": signature,
-    }
     peers.stats["forwarded"] += 1
     try:
-        status, reply = await peers.forwarder.forward(*target, FORWARD_PATH, headers, body)
+        status, reply, _ = await peers.forwarder.forward(*target, FORWARD_PATH, headers, body)
     except (OSError, ValueError, asyncio.TimeoutError):
         peers.stats["failed"] += 1
         return JSONResponse({"ok": False, "error": "owner_unreachable"}, status_code=409)
@@ -2252,7 +2263,13 @@ async def _forward(request: Request) -> Response:
     stamp, signature = h.get("x-indah-forward-ts"), h.get("x-indah-forward-sig")
     sender, kind = h.get("x-indah-forward-sender"), h.get("x-indah-forward-kind")
     nonce, blob = h.get("x-indah-forward-nonce"), h.get("x-indah-forward-principal", "")
-    if not stamp or not signature or not sender or not nonce or kind not in ("event", "upload"):
+    if (
+        not stamp
+        or not signature
+        or not sender
+        or not nonce
+        or kind not in ("event", "upload", "file")
+    ):
         return refused()
     cap = max(state.max_event_bytes, state.max_upload_bytes) + _MULTIPART_OVERHEAD
     body = await _read_capped(request, cap)
@@ -2293,6 +2310,9 @@ async def _forward(request: Request) -> Response:
         return {"type": "http.disconnect"}
 
     inner = Request(scope, receive)
+    if kind == "file":
+        sid, _, token = body.decode("utf-8", "replace").partition("/")
+        return _serve_file(state, sid, token, principal)
     return await (_event(inner) if kind == "event" else _upload(inner))
 
 
@@ -2325,19 +2345,31 @@ async def _file(request: Request) -> Response:
 
     The path carries the session id and an unguessable token; the bytes live in that
     session's file store, so one viewer's download is not reachable from another's
-    session. Unknown id or token is a 404.
+    session. Unknown id or token is a 404. A pod that does not hold the session asks the pod
+    named by ``?r=`` for it (ADR-0054), or on Fly replays the request there.
     """
-    store: SessionStore = request.app.state.store
-    handle = store.get(request.path_params["sid"])
-    if handle is None:
-        return _replay_file(request) or Response(status_code=404)
-    if request.app.state.secure:
-        principal = await authenticate(request, request.app.state.auth)
+    state = request.app.state
+    sid, token = request.path_params["sid"], request.path_params["token"]
+    if state.store.get(sid) is None:
+        return (
+            await _forward_file(request, sid, token)
+            or _replay_file(request)
+            or Response(status_code=404)
+        )
+    principal = None
+    if state.secure:
+        principal = await authenticate(request, state.auth)
         if principal is None:
             return _denied(401, "unauthenticated")
-        if handle.owner != principal.id:
-            return Response(status_code=404)  # not yours: indistinguishable from absent
-    found = handle.session.get_file(request.path_params["token"])
+    return _serve_file(state, sid, token, principal)
+
+
+def _serve_file(state: Any, sid: str, token: str, principal: Principal | None) -> Response:
+    """The bytes of one file for its session's owner, else ``404`` (not yours looks like absent)."""
+    handle = state.store.get(sid)
+    if handle is None or (state.secure and (principal is None or handle.owner != principal.id)):
+        return Response(status_code=404)
+    found = handle.session.get_file(token)
     if found is None:
         return Response(status_code=404)
     data, filename, media_type = found
@@ -2345,6 +2377,54 @@ async def _file(request: Request) -> Response:
         content=data,
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+async def _forward_file(request: Request, sid: str, token: str) -> Response | None:
+    """Fetch a download from the pod its ``?r=`` hint names (ADR-0054), or ``None`` to stop here.
+
+    The caller is authenticated here and the owner checks it again. The target comes only from a
+    hint that verifies, so a download link cannot make a pod connect anywhere else. One attempt:
+    a failed forward is ``409 owner_unreachable``, a file over the cap is ``413``."""
+    state = request.app.state
+    peers = state.peers
+    if peers is None or request.scope.get("indah_forwarded"):
+        return None
+    target = peers.target(request.query_params.get("r", ""))
+    if target is None:
+        return None
+    principal = await authenticate(request, state.auth)
+    if state.secure and principal is None:
+        return _denied(401, "unauthenticated")
+    body = f"{sid}/{token}".encode()
+    headers = _forward_headers(state, "file", "text/plain", body, principal)
+    peers.stats["forwarded"] += 1
+    try:
+        status, data, reply = await peers.forwarder.forward(
+            *target, FORWARD_PATH, headers, body, max_reply=MAX_FILE_REPLY, timeout=FILE_TIMEOUT
+        )
+    except ReplyTooLarge:
+        peers.stats["failed"] += 1
+        return _too_large_download()
+    except (OSError, ValueError, asyncio.TimeoutError):
+        peers.stats["failed"] += 1
+        return JSONResponse({"ok": False, "error": "owner_unreachable"}, status_code=409)
+    peers.stats["ok" if status < 500 else "failed"] += 1
+    if len(data) > MAX_FILE_REPLY:
+        return _too_large_download()
+    if status != 200:
+        return Response(status_code=404 if status == 404 else 502)
+    out = (
+        {"Content-Disposition": reply["content-disposition"]}
+        if "content-disposition" in reply
+        else {}
+    )
+    return Response(data, media_type=reply.get("content-type"), headers=out)
+
+
+def _too_large_download() -> Response:
+    return JSONResponse(
+        {"ok": False, "error": "file too large to forward between replicas"}, status_code=413
     )
 
 
