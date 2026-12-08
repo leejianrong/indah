@@ -11,6 +11,13 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+### Fixed
+- **A download's filename can no longer break its header** (IND-292): the name went into `Content-Disposition`
+  as given, so a quote or a line break changed the header, and a name with a character outside latin-1
+  failed the response. Control characters are dropped, a quote or backslash becomes `_`, and a name with
+  non-ASCII letters gets a plain fallback plus a `filename*` so the browser still saves the real name.
+  An ordinary name is unchanged.
+
 ### Added
 - **File downloads are forwarded between replicas** (ADR-0054): with peer forwarding on, a download link
   that reaches a pod that does not hold the session is fetched from the pod that does, which checks the

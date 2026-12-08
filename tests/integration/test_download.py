@@ -81,3 +81,33 @@ async def test_a_served_file_is_isolated_to_its_own_session():
         assert (await client.get(f"/api/file/tab-b/{token}")).status_code == 404
         # ...while it still resolves under its own session.
         assert (await client.get(f"/api/file/tab-a/{token}")).status_code == 200
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "name, expect",
+    [
+        ("report.csv", 'attachment; filename="report.csv"'),
+        ('a"b.txt', 'attachment; filename="a_b.txt"'),
+        ("a\\b.txt", 'attachment; filename="a_b.txt"'),
+        ("x\r\nSet-Cookie: s=1.txt", 'attachment; filename="xSet-Cookie: s=1.txt"'),
+        ("", 'attachment; filename="download"'),
+        (
+            "résumé.pdf",
+            "attachment; filename=\"r_sum_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf",
+        ),
+        (
+            "日本.txt",
+            "attachment; filename=\"__.txt\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC.txt",
+        ),
+    ],
+)
+async def test_the_download_filename_cannot_break_the_header(name, expect):
+    app = create_app(session_factory=lambda: Session(Column(children=[])))
+    handle = app.state.store.get_or_create("tab-a", None)
+    url = handle.session.serve_file(b"x", filename=name, media_type="text/plain")
+    async with _client(app) as client:
+        resp = await client.get("/" + url)
+    assert resp.status_code == 200
+    assert resp.headers["content-disposition"] == expect
+    assert "set-cookie" not in resp.headers  # a line break in a name is not a new header

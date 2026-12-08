@@ -2376,8 +2376,23 @@ def _serve_file(state: Any, sid: str, token: str, principal: Principal | None) -
     return Response(
         content=data,
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": _content_disposition(filename)},
     )
+
+
+def _content_disposition(filename: str) -> str:
+    """``attachment`` with a filename that cannot break the header (IND-292).
+
+    Control characters (a line break would start a new header) are dropped, a quote or backslash
+    becomes ``_``, and a name with anything outside ASCII gets a plain fallback plus an RFC 6266
+    ``filename*`` so the browser still saves the real name."""
+    name = "".join(c for c in str(filename) if c.isprintable()).replace('"', "_").replace("\\", "_")
+    name = name.strip() or "download"
+    plain = "".join(c if c.isascii() else "_" for c in name)
+    value = f'attachment; filename="{plain}"'
+    if plain != name:
+        value += f"; filename*=UTF-8''{urllib.parse.quote(name, safe='')}"
+    return value
 
 
 async def _forward_file(request: Request, sid: str, token: str) -> Response | None:
