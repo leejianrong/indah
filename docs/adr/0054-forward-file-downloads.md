@@ -122,3 +122,26 @@ and `timeout`; a reply over the limit raises `ReplyTooLarge`. `_file` splits int
 
 Wire protocol unchanged, no new setting, no new dependency, off unless peer forwarding is on. The Python
 source budget is checked in the PR (`make size`).
+
+## Amendment (2026-12-08): the run on a real cluster
+
+The build from `main` (0.18.1 plus this change) ran on the single-node k3s, 3 replicas, a ClusterIP Service
+(no affinity), no Redis. A client in the cluster opened a stream, clicked a button that made a 4.6 MB file,
+then fetched the download link 30 times through the Service, so each request could reach any pod.
+
+| Check | Result |
+|---|---|
+| link with the `?r=` hint removed (control) | 18 of 30 `404` (the pods that do not hold the session), 12 `200` |
+| link as served (with the hint) | 30 of 30 `200`, 4.6 MB each, `Content-Disposition: attachment; filename="report.txt"` |
+| owner pod force-deleted, then 8 requests | 8 of 8 `409 owner_unreachable` |
+
+**A bug the kill found, fixed before release.** The first run of the kill test took **14.3 s** for the first
+request (then 3.1 s). A dead pod's address can swallow the connection attempt, and the file's 30 second
+budget applied to connecting as well, so an unreachable owner cost a download far more than the 2 seconds an
+event costs. `HttpForwarder` now limits connecting to `CONNECT_TIMEOUT` (2 s) whatever the call's total
+budget is; the 30 seconds is for the transfer. After the fix every request answered `409` in 2.0 s. A
+real-socket test with a connect that never completes covers it (red before the fix).
+
+What the run does not show: one node, no ingress or Tunnel, a synthetic client, and files of 4.6 MB (the 32
+MB cap is tested with the loopback and real-socket tests, not on the cluster). The owner's own cluster and a
+real browser download are still to do.
