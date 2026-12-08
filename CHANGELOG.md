@@ -18,6 +18,9 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
   owner `409 owner_unreachable`, a lost session `404`. The wait is up to 30 seconds (an event keeps 2).
   No new setting; `protocol_version` stays 1. **Changed for custom forwarders:** `Forwarder.forward` now
   returns `(status, body, headers)` and accepts `max_reply` and `timeout`; `HttpForwarder` does both.
+  Run on a three-replica k3s: 30 of 30 downloads served through any pod (the control, with no hint, lost 18),
+  and an owner killed mid-session gave `409` in 2 seconds. That run found that connecting shared the 30 second
+  budget (the first request after the kill took 14 s); connecting is now limited to 2 seconds.
 
 ## [0.18.1] - 2026-12-07
 

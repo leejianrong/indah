@@ -275,7 +275,7 @@ Or `create_app(cluster_secret=..., peers=PeerConfig(peers="indah-app-headless", 
   owner checks the caller again, so a pod cannot be used to read another user's file. A file over 32 MB
   answers `413` (use cookie affinity for files that big), an owner that is gone answers `409
   owner_unreachable`, and a session the owner lost answers `404`. The wait is up to 30 seconds, not the
-  2 seconds an event gets.
+  2 seconds an event gets (connecting to the owner is still limited to 2 seconds, so a dead pod fails fast).
 - **The doctor** shows the peers resolved and the forwarded, ok, failed, received and refused counts. A
   rising `refused` means a secret or clock mismatch.
 

@@ -55,6 +55,7 @@ DEFAULT_TIMEOUT = 2.0
 MAX_REPLY = 1_000_000  # an event's reply is a few bytes of JSON; refuse anything larger
 MAX_FILE_REPLY = 32 * 1024 * 1024  # a forwarded download (ADR-0054): just above the upload default
 FILE_TIMEOUT = 30.0
+CONNECT_TIMEOUT = 2.0  # connecting never gets the long budget: a dead pod can swallow the SYN
 _HEAD_ROOM = 16_384  # the status line and headers do not count against a reply
 _HINT_TAG = b"indah-route-v1\n"
 _FORWARD_TAG = b"indah-forward-v1\n"
@@ -243,7 +244,9 @@ class HttpForwarder:
             if "\r" in value or "\n" in value or "\r" in name or "\n" in name:
                 raise ValueError("a header may not hold a line break")
             lines.append(f"{name}: {value}")
-        reader, writer = await asyncio.open_connection(address, port)
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(address, port), CONNECT_TIMEOUT
+        )
         try:
             writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body)
             await writer.drain()

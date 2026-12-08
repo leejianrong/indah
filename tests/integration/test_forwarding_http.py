@@ -232,3 +232,18 @@ def test_two_real_servers_serve_a_download_that_lands_on_the_wrong_pod(monkeypat
     finally:
         owner.stop()
         receiver.stop()
+
+
+async def test_a_long_budget_never_applies_to_connecting(monkeypatch):
+    """A dead pod's address can swallow the connect: a download's 30 s is for the transfer."""
+    import indah.forward as forward
+
+    async def never(*args, **kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(forward.asyncio, "open_connection", never)
+    monkeypatch.setattr(forward, "CONNECT_TIMEOUT", 0.2)
+    started = time.monotonic()
+    with pytest.raises(asyncio.TimeoutError):
+        await HttpForwarder(2).forward("10.255.255.1", 80, "/p", {}, b"", timeout=30)
+    assert time.monotonic() - started < 2
