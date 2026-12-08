@@ -42,7 +42,7 @@ segment), IND-81 (compare language models), IND-57 (ask the documents), IND-66 (
 Next is **0.18.0 "hosting at scale"**: IND-209 (peer forwarder for k8s without affinity) and IND-213
 (shared rate limits across replicas through the backplane). The epic IND-E34 is not started.
 
-## Status after 0.18.1 (2026-12-08)
+## Status after 0.19.0 (2026-12-08)
 
 **0.18.0 "hosting at scale"** shipped on 2026-11-28: IND-213 (shared rate limits and stream caps in Redis,
 opt-in) and IND-209 (peer forwarding for Kubernetes without cookie affinity). IND-283 then ran both on a real
@@ -56,9 +56,15 @@ re-run after they came back). It carries IND-291 (a stale route hint on the pod 
 the click after a rollout), IND-290 (Redis latency and fallbacks on the doctor page), IND-289 (11 more live
 docs embeds) and the k3s results. The gallery was redeployed (23 of 23) and the docs quickstart runs.
 
-Next: forwarding file downloads (ADR-0054, in review). Waiting on the owner: ADR-0043
-question 1 (what fronts the k3s) and the ADR-0053 questions (Timeline step cap, `layout="stable"` default,
-`Timeline(link=graph)`). The epic IND-E34 (IND-282) is not started.
+**0.19.0** shipped on 2026-12-08: file downloads are forwarded between replicas (ADR-0054, run on the k3s:
+30 of 30 served, the control lost 18; the run also found and fixed a 14 s wait on a dead owner) and IND-292
+(a download's filename can no longer break its header). The gallery was redeployed (23 of 23) and the docs
+quickstart runs. A custom `Forwarder` needs the new return shape (see the CHANGELOG).
+
+Nothing is scheduled next. Waiting on the owner: ADR-0043 question 1 (what fronts the k3s) and the ADR-0053
+questions (Timeline step cap, `layout="stable"` default, `Timeline(link=graph)`). Waiting on the homelab: a run
+behind a real ingress, through a Cloudflare Tunnel and on a second node. The epic IND-E34 (IND-282) is not
+started. Board housekeeping: IND-284 to IND-287 duplicate the done cards IND-288 to IND-291.
 
 ## Decisions (owner, 2026-10-22)
 
