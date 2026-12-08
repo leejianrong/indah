@@ -11,6 +11,12 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+### Changed
+- **Design note for forwarding file downloads** (ADR-0054, Proposed): how a download link that reaches the
+  wrong pod could be served with peer forwarding (a `file` forward kind, the owner re-checks the caller, a
+  buffered relay with a size cap), what it rejects (Redis blobs, redirects) and three questions for the owner.
+  Nothing is built; downloads still need cookie affinity or one replica.
+
 ## [0.18.1] - 2026-12-07
 
 A patch for peer forwarding, plus docs and doctor improvements. Nothing new is required; `protocol_version` stays 1.
