@@ -63,8 +63,9 @@ quickstart runs. A custom `Forwarder` needs the new return shape (see the CHANGE
 
 Nothing is scheduled next. Waiting on the owner: ADR-0043 question 1 (what fronts the k3s) and the ADR-0053
 questions (Timeline step cap, `layout="stable"` default, `Timeline(link=graph)`). Waiting on the homelab: a run
-behind a real ingress, through a Cloudflare Tunnel and on a second node. The epic IND-E34 (IND-282) is not
-started. Board housekeeping: IND-284 to IND-287 duplicate the done cards IND-288 to IND-291.
+behind a real ingress, through a Cloudflare Tunnel and on a second node. Epic IND-E34 (model
+structure and training diagnostics) is planned in ADR-0055 and epic IND-E35 (watch an input flow through a
+network) in ADR-0056, both accepted 2026-12-12; neither is started. Board housekeeping: IND-284 to IND-287 duplicate the done cards IND-288 to IND-291.
 
 ## Decisions (owner, 2026-10-22)
 

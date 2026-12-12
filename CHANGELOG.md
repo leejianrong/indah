@@ -13,6 +13,7 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ### Docs
 - **ADR-0055 (Accepted): model visualisation for PyTorch** (IND-282, epic IND-E34): a plan for an architecture view and training diagnostics built from the existing `Graph`, `Svg`, `Chart`, `Heatmap` and `Timeline`. torch stays the user's own dependency; nothing is built yet.
+- **ADR-0056 (Accepted): model explorer** (IND-E35): a plan for watching an input (a picture, a drawn digit, a text prompt) flow through fully connected networks, CNNs, vision transformers and text models, with feature maps, attention and animation. Python-only pieces first, the heavy renderer in a separate package; nothing is built yet.
 
 ## [0.19.0] - 2026-12-08
 
