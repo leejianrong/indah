@@ -1,6 +1,6 @@
 # ADR-0055: Model visualisation, architecture and training diagnostics for PyTorch
 
-- Status: **Proposed** 2026-12-12 (for owner review; nothing here is built)
+- Status: **Accepted** 2026-12-12 (owner took all seven recommendations; nothing here is built yet)
 - Date: 2026-12-12
 - Deciders: Jian (owner)
 - Builds on: ADR-0048 and ADR-0053 (Graph, Timeline), ADR-0049 (Chart), ADR-0019 (Heatmap), ADR-0042 (extras
@@ -43,7 +43,7 @@ component, no new wire type, no frontend change, no `protocol_version` bump** (A
 module has 1.9 KB of budget left (23,136 of 25,000 raw), so a plan that needed Graph changes would cost a limit
 raise; this one does not.
 
-## Decision (proposed)
+## Decision
 
 ### 1. One torch-free data model, one torch-touching reader
 
@@ -258,7 +258,11 @@ editing the model from the UI, and a Colab notebook.
 - The reader is duck-typed, so a torch release that renames a hook method breaks it only at run time; the
   real-torch workflow is the guard, and it must run before a release that touches `modelviz`.
 
-## Open questions for the owner (with a recommendation each)
+## Decisions (owner, 2026-12-12)
+
+The owner accepted the recommendation on every question below. Cutting a release is still the owner's call.
+
+## The questions, as asked
 
 1. **In-tree, with a Python source budget raise to about 745,000 (+20 KB)?** Recommend yes. The alternative is
    a separate package, which I would take only if you expect more budget fights.
