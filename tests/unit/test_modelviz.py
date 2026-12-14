@@ -1,5 +1,6 @@
 """ModelInfo (IND-293, ADR-0055): a torch-free model description with limits."""
 
+import base64
 import contextlib
 import copy
 import json
@@ -952,3 +953,80 @@ def test_layer_png_and_tile_urls_are_per_layer_and_cached():
     for other in alive:
         urls.url(other, 0)
     assert len(urls._urls) == modelviz.TileUrls.KEEP
+
+
+def maps_trace():
+    def layer(name, c, data, kind="map"):
+        tiles = {"c": c, "h": 2, "w": 2, "data": base64.b64encode(data).decode()}
+        return {
+            "name": name, "kind": kind, "shape": [1, c, 2, 2], "min": -1.0, "max": 2.0,
+            "mean": 0.5, "std": 0.25, "tiles": tiles, "values": None,
+        }  # fmt: skip
+
+    fc = sample_trace().layers[1]
+    conv = layer("conv", 3, bytes([0] * 4 + [10, 20, 30, 40] + [255] * 4))
+    relu = layer("relu", 2, bytes([5] * 4 + [0] * 4))
+    return modelviz.Trace([1, 3, 2, 2], [conv, fc, relu])
+
+
+@pytest.mark.unit
+def test_layer_stats_counts_dead_channels():
+    t = maps_trace()
+    stats = modelviz.layer_stats(t, 0)
+    assert stats["shape"] == "1x3x2x2" and stats["channels shown"] == 3
+    assert stats["dead channels"] == pytest.approx(0.333, abs=1e-3)
+    assert "dead channels" not in modelviz.layer_stats(t, 1)  # a vector layer has no channels
+    png = modelviz.channel_png(t, 0, 1)
+    width, height, pixels = decode_png(png)
+    assert (width, height) == (2 * 16, 2 * 16) and pixels[0] == 10 and pixels[-1] == 40
+    with pytest.raises(IndexError):
+        modelviz.channel_png(t, 0, 3)
+    assert modelviz.auto_scale(10, 10) == 16 and modelviz.auto_scale(400, 100) == 1
+
+
+@pytest.mark.unit
+def test_feature_maps_follow_the_selected_layer_and_clamp_the_channel():
+    from indah.reactive import Signal
+
+    t, picked = maps_trace(), Signal(None)
+    view = modelviz.FeatureMaps(t, selected=picked)
+    title, row, slider, table = view.children
+    mosaic_img, big = row.children
+    served = []
+    mosaic_img.bind(
+        types.SimpleNamespace(
+            serve_file=lambda d, **k: served.append(k["filename"]) or "api/file/s/1"
+        )
+    )
+    assert title._source.value == "conv: feature maps"
+    assert mosaic_img.reactive_props()["src"]() == "api/file/s/1" and served == ["layer-0.png"]
+    assert slider._max.value == 2
+    picked.value = "relu"
+    assert title._source.value == "relu: feature maps" and slider._max.value == 1
+    slider._value.value = 9  # beyond the last channel: clamped, not an error
+    assert big.reactive_props()["src"]().startswith("data:image/png;base64,")
+    picked.value = "fc"  # not a map layer: falls back to the first one
+    assert title._source.value == "conv: feature maps"
+    rows = dict(table._source.value["rows"])
+    assert rows["dead channels"] == pytest.approx(0.333, abs=1e-3)
+
+
+@pytest.mark.unit
+def test_feature_maps_without_a_map_layer_and_with_a_signal_trace():
+    from indah.reactive import Signal
+
+    only_vector = modelviz.Trace([1, 3], [sample_trace().layers[1]])
+    view = modelviz.FeatureMaps(only_vector)
+    assert view.children[0]._source.value.startswith("No layer")
+    assert view.children[1].children[1].reactive_props()["src"]() == "data:image/png;base64,"
+    sig = Signal(only_vector)
+    live = modelviz.FeatureMaps(sig)
+    sig.value = maps_trace()
+    assert live.children[0]._source.value == "conv: feature maps"
+
+
+@pytest.mark.unit
+def test_feature_maps_inline_needs_no_session():
+    view = modelviz.FeatureMaps(maps_trace(), inline=True)
+    src = view.children[1].children[0].reactive_props()["src"]()
+    assert src.startswith("data:image/png;base64,") and len(src) > 40
