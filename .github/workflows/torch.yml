@@ -35,5 +35,7 @@ jobs:
       - run: uv sync --frozen --extra dev
       - name: Install the CPU torch wheel (this job only)
         run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install transformers (this job only; the Hugging Face adapter test)
+        run: uv pip install transformers
       - name: Tests marked torch
         run: uv run --no-sync pytest tests/torch -m torch -q

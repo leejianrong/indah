@@ -1,5 +1,6 @@
 """ModelInfo (IND-293, ADR-0055): a torch-free model description with limits."""
 
+import asyncio
 import base64
 import contextlib
 import copy
@@ -1135,3 +1136,127 @@ def test_mlp_view_follows_a_signal_of_traces_in_place():
     after = graph._cols()["nodes"]
     assert after["id"] == before["id"]  # same neurons: update="keep" holds
     assert after != before  # but the colours moved with the new activations
+
+
+# ---- attention (IND-310) -----------------------------------------------------------------
+
+
+class FakeAttn:
+    def __init__(self, heads, t):
+        self.shape = (1, heads, t, t)
+
+
+class AttnModel:
+    """A duck-typed model: modules(), eval(), and a call returning HF-style attentions."""
+
+    def __init__(self, layers=2, heads=2, t=3, none=False):
+        self.training = True
+        self._out = types.SimpleNamespace(
+            attentions=None if none else tuple(FakeAttn(heads, t) for _ in range(layers))
+        )
+
+    def modules(self):
+        return [self]
+
+    def eval(self):
+        self.training = False
+
+    def __call__(self, *args, **kwargs):
+        assert kwargs.get("output_attentions") is True
+        return self._out
+
+
+@pytest.fixture
+def attn_env(monkeypatch):
+    transfers = []
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(no_grad=contextlib.nullcontext))
+    monkeypatch.setattr(modelviz, "_attn_reduce", lambda torch, w, n: ("dev", w.shape, n))
+
+    def to_host(torch, tensors):
+        transfers.append(tensors)
+        _, shape, cap = tensors[0]
+        heads, t = shape[1], min(shape[-1], cap)
+        return [float(i % 256) for i in range(heads * t * t)]
+
+    monkeypatch.setattr(modelviz, "_to_host", to_host)
+    return transfers
+
+
+@pytest.mark.unit
+def test_attention_hf_adapter_one_transfer_per_layer_and_restores_flags(attn_env):
+    model = AttnModel(layers=2, heads=2, t=3)
+    got = modelviz.attention(model, {"input_ids": 1}, tokens=["a", "b", "c"])
+    assert [layer["name"] for layer in got.layers] == ["layer 0", "layer 1"]
+    assert got.tokens == ["a", "b", "c"] and len(attn_env) == 2
+    assert got.matrix(0, 1)[0] == [9, 10, 11]  # head 1, row 0 of the fake payload
+    assert model.training is True  # restored after the eval pass
+    again = modelviz.AttentionTrace.from_json(got.to_json())
+    assert again.layers == got.layers and again.tokens == got.tokens
+
+
+@pytest.mark.unit
+def test_attention_defaults_labels_and_caps_tokens(attn_env):
+    got = modelviz.attention(AttnModel(layers=1, heads=1, t=200), {"x": 1}, max_tokens=4)
+    assert got.tokens == ["t0", "t1", "t2", "t3"]
+    assert len(base64.b64decode(got.layers[0]["data"])) == 16
+    with pytest.raises(ValueError):
+        modelviz.attention(AttnModel(), {"x": 1}, max_tokens=500)
+
+
+@pytest.mark.unit
+def test_attention_says_what_to_do_when_the_model_returns_none(attn_env):
+    with pytest.raises(ValueError, match="eager"):
+        modelviz.attention(AttnModel(none=True), {"x": 1}, adapter="hf")
+    with pytest.raises(ValueError, match="adapter"):
+        modelviz.attention(AttnModel(), {"x": 1}, adapter="magic")
+    with pytest.raises(ValueError, match="extract"):
+        modelviz.attention(AttnModel(), {"x": 1}, adapter="callable")
+
+
+@pytest.mark.unit
+def test_attention_callable_adapter_accepts_a_stack_or_a_list(attn_env):
+    class Stack:
+        shape = (2, 2, 3, 3)
+
+        def dim(self):
+            return 4
+
+        def __getitem__(self, i):
+            return FakeAttn(2, 3)
+
+    got = modelviz.attention(AttnModel(), None, extract=lambda m, x: Stack())
+    assert len(got.layers) == 2 and got.layers[0]["heads"] == 2
+    got = modelviz.attention(AttnModel(), None, extract=lambda m, x: [FakeAttn(1, 3)])
+    assert len(got.layers) == 1
+
+
+@pytest.mark.unit
+def test_attention_trace_validates_hostile_documents():
+    good = base64.b64encode(bytes(4)).decode()
+    ok = {"name": "l", "heads": 1, "data": good}
+    modelviz.AttentionTrace(["a", "b"], [ok])
+    for tokens, layers in [
+        ([], [ok]),
+        (["a"] * 129, [ok]),
+        (["a" * 41, "b"], [ok]),
+        (["a", "b"], [{**ok, "heads": 0}]),
+        (["a", "b"], [{**ok, "data": base64.b64encode(bytes(3)).decode()}]),
+        (["a", "b"], [{**ok, "data": "!!!"}]),
+        (["a", "b"], [{**ok, "extra": 1}]),
+        (["a", "b"], [{"name": "l", "heads": True, "data": good}]),
+    ]:
+        with pytest.raises(ValueError):
+            modelviz.AttentionTrace(tokens, layers)
+    for text in ("[]", "{", '{"format":"x"}', "x" * (modelviz.TRACE_MAX_JSON_BYTES + 1)):
+        with pytest.raises(ValueError):
+            modelviz.AttentionTrace.from_json(text)
+    with pytest.raises(IndexError):
+        modelviz.AttentionTrace(["a", "b"], [ok]).matrix(0, 3)
+
+
+@pytest.mark.unit
+def test_aattention_shares_the_trace_slot(attn_env):
+    async def go():
+        return await modelviz.aattention(AttnModel(layers=1, heads=1, t=2), {"x": 1})
+
+    assert len(asyncio.run(go()).layers) == 1
