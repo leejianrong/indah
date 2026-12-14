@@ -1353,12 +1353,45 @@ def test_attention_arcs_click_keeps_only_that_token_and_sliders_redraw():
     graph, layer, head = view.children
     props = graph.reactive_props()
     assert props["highlight"]() == {"nodes": [], "edges": []}  # nothing picked yet
-    graph._selected.value = "q2"
+    graph._selected.set("q2")
     assert props["highlight"]() == {"nodes": ["k1", "q2"], "edges": ["a2_1"]}
-    graph._selected.value = "k0"  # a key token: every line into it
+    graph._selected.set("k0")  # a key token: every line into it
     assert props["highlight"]()["edges"] == ["a0_0", "a1_0"]
     head._value.value = 1
     assert props["highlight"]()["edges"] == ["a0_0", "a1_0", "a2_0", "a3_0"]
-    with pytest.raises(ValueError):
-        graph._selected.value = "q99"  # the Graph refuses ids it does not have
-        props["selected"]()
+    graph._selected.set("q99")  # an id the graph does not have reads as nothing picked
+    assert props["selected"]() is None and props["highlight"]() == {"nodes": [], "edges": []}
+
+
+@pytest.mark.unit
+def test_attention_views_follow_a_signal_of_traces():
+    from indah.reactive import Signal
+
+    four = sample_attention()
+    two = modelviz.AttentionTrace(
+        ["a", "b"],
+        [{"name": "l", "heads": 1, "data": base64.b64encode(bytes([255, 0, 0, 255])).decode()}],
+    )
+    sig = Signal(four)
+    arcs = modelviz.AttentionArcs(sig)
+    graph = arcs.children[0]
+    graph._selected.set("q3")
+    assert graph.reactive_props()["selected"]() == "q3"
+    sig.value = two  # q3 is gone: no error, nothing picked
+    assert graph.reactive_props()["selected"]() is None
+    assert len(graph._cols()["nodes"]["id"]) == 4
+    sig.value = four
+    amap = modelviz.AttentionMap(sig, token=3)
+    heat, layer, head, token, text, table = amap.children
+    assert token._max() == 3 and "Token 3 (down)" in text._source.value
+    sig.value = two
+    assert token._max() == 1 and "Token 1 (b)" in text._source.value  # clamped to the new length
+    assert len(heat.reactive_props()["z"]()) == 2
+
+
+@pytest.mark.unit
+def test_attention_auto_adapter_looks_at_the_preprocessed_input(attn_env):
+    got = modelviz.attention(
+        AttnModel(layers=1, heads=1, t=2), "a sentence", preprocess=lambda s: {"input_ids": s}
+    )
+    assert len(got.layers) == 1  # hf, because preprocess made a dict (not mha for the str)
