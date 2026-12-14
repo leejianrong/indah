@@ -14,6 +14,11 @@ sheet.replaceSync(`
   background: var(--surface, #fff); }
 canvas { display: block; }
 canvas:focus-visible { outline: 2px solid var(--primary, #4f46e5); outline-offset: -2px; }
+.transport { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.transport button { width: auto; padding: 4px 12px; justify-content: center; }
+.transport input[type="range"] { flex: 1; accent-color: var(--primary, #4f46e5); }
+.transport select { font: inherit; color: inherit; background: var(--surface, #fff);
+  border: 1px solid var(--outline, #ccc); border-radius: var(--radius, 6px); padding: 3px 6px; }
 details { margin-top: 6px; }
 summary { cursor: pointer; color: var(--muted, #666); }
 ol { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
@@ -63,6 +68,10 @@ export default class LayerStack extends HTMLElement {
     this._boxes = [];
     this._textures = [];
     this._reached = null;
+    this._sweep = false;      // transport on: playback is local to the browser, no events
+    this._step = null;        // the last slab the sweep has reached (null: everything is shown)
+    this._playing = false;
+    this._timer = null;
     this._images = new Map();  // url -> HTMLImageElement, kept while the url is in use
     this.attachShadow({ mode: "open" }).adoptedStyleSheets = [sheet];
     this._scroll = document.createElement("div");
@@ -79,7 +88,8 @@ export default class LayerStack extends HTMLElement {
     summary.textContent = "Layers as a list";
     this._list = document.createElement("ol");
     this._details.append(summary, this._list);
-    this.shadowRoot.append(this._scroll, this._status, this._details);
+    this._transport = this._buildTransport();
+    this.shadowRoot.append(this._scroll, this._transport, this._status, this._details);
     this._canvas.addEventListener("click", (e) => this._onClick(e));
     this._canvas.addEventListener("keydown", (e) => this._onKey(e));
     this._resize = new ResizeObserver(() => this._draw());
@@ -93,6 +103,8 @@ export default class LayerStack extends HTMLElement {
       `Network with ${this._slabs.length} layers: ${this._slabs.map((s) => s.name).join(", ")}`,
     );
     this._renderList();
+    if (this._step !== null && this._step > this._last()) this._step = null;
+    this._syncTransport();
     this._draw();
   }
   set selected(value) {
@@ -101,6 +113,98 @@ export default class LayerStack extends HTMLElement {
     this._draw();
     const slab = this._slabs[this._selected];
     this._status.textContent = slab ? `${slab.name}, ${slab.kind} ${slab.c} by ${slab.h} by ${slab.w}` : "";
+  }
+
+  set sweep(value) {
+    this._sweep = value === true;
+    this._transport.hidden = !this._sweep;
+    if (!this._sweep) this._stop();
+    this._syncTransport();
+    this._draw();
+  }
+
+  _buildTransport() {
+    const bar = document.createElement("div");
+    bar.className = "transport";
+    bar.hidden = true;
+    this._play = document.createElement("button");
+    this._play.addEventListener("click", () => (this._playing ? this._stop() : this._start()));
+    this._scrub = document.createElement("input");
+    this._scrub.type = "range";
+    this._scrub.min = "0";
+    this._scrub.step = "1";
+    this._scrub.setAttribute("aria-label", "Layer reached");
+    this._scrub.addEventListener("input", () => {
+      this._stop();
+      this._step = Number(this._scrub.value);
+      this._announce();
+      this._syncTransport();
+      this._draw();
+    });
+    this._speed = document.createElement("select");
+    this._speed.setAttribute("aria-label", "Speed");
+    for (const x of [0.5, 1, 2, 4]) {
+      const option = document.createElement("option");
+      option.value = String(x);
+      option.textContent = `${x}x`;
+      if (x === 1) option.selected = true;
+      this._speed.append(option);
+    }
+    this._speed.addEventListener("change", () => { if (this._playing) this._schedule(); });
+    bar.append(this._play, this._scrub, this._speed);
+    return bar;
+  }
+
+  _last() { return Math.max(0, this._slabs.length - 1); }
+
+  _reducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  _start() {
+    if (this._reducedMotion()) {  // no animation: jump to the end, the scrubber still works
+      this._step = this._last();
+      this._announce();
+    } else {
+      if (this._step === null || this._step >= this._last()) this._step = 0;
+      this._playing = true;
+      this._schedule();
+    }
+    this._syncTransport();
+    this._draw();
+  }
+
+  _schedule() {
+    clearInterval(this._timer);
+    this._timer = setInterval(() => {
+      if (this._step >= this._last()) { this._stop(); this._announce(); return; }
+      this._step += 1;
+      this._syncTransport();
+      this._draw();
+    }, 700 / Number(this._speed.value));
+  }
+
+  _stop() {
+    clearInterval(this._timer);
+    this._timer = null;
+    const was = this._playing;
+    this._playing = false;
+    if (was) { this._announce(); this._syncTransport(); }
+  }
+
+  _announce() {
+    const slab = this._slabs[this._step];
+    if (slab) this._status.textContent = `Reached ${slab.name}`;
+  }
+
+  _syncTransport() {
+    this._play.textContent = this._playing ? "Pause" : "Play";
+    this._scrub.max = String(this._last());
+    this._scrub.value = String(this._step === null ? this._last() : this._step);
+    this._scrub.setAttribute(
+      "aria-valuetext",
+      this._slabs[this._step ?? this._last()]?.name ?? "",
+    );
   }
 
   set textures(value) {
@@ -129,7 +233,13 @@ export default class LayerStack extends HTMLElement {
   }
 
   connectedCallback() { this._resize.observe(this._scroll); this._draw(); }
-  disconnectedCallback() { this._resize.disconnect(); this._list.replaceChildren(); }
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    this._timer = null;
+    this._playing = false;
+    this._resize.disconnect();
+    this._list.replaceChildren();
+  }
 
   _select(index) {
     this._selected = index;  // optimistic: a fast second key press starts from here, not the old value
@@ -205,7 +315,8 @@ export default class LayerStack extends HTMLElement {
       const x = b.x + shift, y = this._top(b);
       const color = COLORS[slab.kind] || COLORS.other;
       const chosen = i === this._selected;
-      const ghost = this._reached !== null && i > this._reached;
+      const limit = this._sweep && this._step !== null ? this._step : this._reached;
+      const ghost = limit !== null && i > limit;
       if (ghost) {  // not reached yet: an outline only, so the sweep fills the stack in
         ctx.globalAlpha = 0.07;
         ctx.fillStyle = color;

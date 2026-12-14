@@ -24,6 +24,11 @@ from indah.modelviz import trace
 slabs = indah_modelviz.slabs_from_trace(trace(model, x))  # types guessed from layer names
 ```
 
+`LayerStack(..., sweep=True)` (and `TraceStack`, by default) adds a Play button, a scrubber and a
+speed. The sweep runs in the browser from the data it already has: it sends nothing to the server
+while it plays, and with `prefers-reduced-motion` Play jumps to the end while the scrubber still steps
+through the layers.
+
 It depends on `indah` and on nothing else. It never imports torch; the data comes from
 `indah.modelviz` (`trace`, `inspect_model`), which duck-types the user's own torch.
 

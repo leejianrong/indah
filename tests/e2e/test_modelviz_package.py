@@ -189,3 +189,105 @@ def test_textures_load_from_the_session_and_unreached_slabs_are_ghosts(mv):
                 browser.close()
     finally:
         handle.stop()
+
+
+def _sweep_app(mv, n=4):
+    import indah
+    from indah import Column, Session, Signal, Text
+
+    slabs = [
+        {"name": f"layer{i}", "kind": "conv", "c": 4 + i, "h": 28 // (i + 1), "w": 28 // (i + 1)}
+        for i in range(n)
+    ]
+    picked = Signal(None)
+
+    def build(ctx) -> Session:
+        return Session(
+            Column(
+                children=[
+                    mv.LayerStack(slabs, selected=picked, sweep=True),
+                    Text(lambda: f"picked {picked.value}"),
+                ]
+            )
+        )
+
+    return indah.create_app(session_factory=build)
+
+
+STEP = "() => document.querySelector('indah-x-layer-stack')._step"
+PLAYING = "() => document.querySelector('indah-x-layer-stack')._playing"
+
+
+def test_sweep_plays_pauses_scrubs_and_sends_nothing_while_playing(mv):
+    from indah.launch import launch
+
+    mv.register()
+    handle = launch(_sweep_app(mv), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page()
+                posts = []
+                page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+                page.goto(handle.url)
+                host = page.locator("indah-x-layer-stack")
+                play = host.get_by_role("button", name="Play")
+                expect(play).to_be_visible()
+                assert page.evaluate(STEP) is None  # nothing is hidden until a sweep starts
+                scrub = host.get_by_role("slider", name="Layer reached")
+                expect(scrub).to_have_value("3")  # everything reached at rest
+                host.get_by_label("Speed").select_option("4")
+                before = len(posts)
+                play.click()
+                expect(host.get_by_role("button", name="Pause")).to_be_visible()
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-layer-stack')._step === 3"
+                )
+                expect(host.get_by_role("button", name="Play")).to_be_visible()  # stopped itself
+                assert page.evaluate(PLAYING) is False
+                assert len(posts) == before, "the sweep must not post events while it plays"
+                # pause part-way: slow down, play, pause on the first step
+                host.get_by_label("Speed").select_option("0.5")
+                play.click()
+                host.get_by_role("button", name="Pause").click()
+                assert page.evaluate(PLAYING) is False
+                held = page.evaluate(STEP)
+                page.wait_for_timeout(900)
+                assert page.evaluate(STEP) == held  # paused means paused
+                # scrub to the second layer: playback stops and the ghosts follow
+                scrub.fill("1")
+                assert page.evaluate(STEP) == 1 and page.evaluate(PLAYING) is False
+                # the sweep leaves selection alone: the click still works
+                host.locator("canvas").focus()
+                page.keyboard.press("Home")
+                expect(page.get_by_text("picked 0")).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
+
+
+def test_reduced_motion_turns_play_into_a_jump_to_the_end(mv):
+    from indah.launch import launch
+
+    mv.register()
+    handle = launch(_sweep_app(mv), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_context(reduced_motion="reduce").new_page()
+                page.goto(handle.url)
+                host = page.locator("indah-x-layer-stack")
+                scrub = host.get_by_role("slider", name="Layer reached")
+                scrub.fill("0")  # the scrubber still works
+                assert page.evaluate(STEP) == 0
+                host.get_by_role("button", name="Play").click()
+                assert page.evaluate(STEP) == 3, "Play jumps straight to the last layer"
+                assert page.evaluate(PLAYING) is False  # no timer ran
+                expect(host.get_by_role("button", name="Play")).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        handle.stop()

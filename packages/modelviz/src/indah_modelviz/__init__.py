@@ -157,6 +157,7 @@ def LayerStack(
     on_select: Callable[[int], Any] | None = None,
     textures: Any = None,
     reached: Any = None,
+    sweep: bool = False,
 ) -> Any:
     """Layers of a network as a row of slabs: width from resolution, depth from channels.
 
@@ -165,8 +166,10 @@ def LayerStack(
     ``on_select`` is called with that index. ``textures`` puts an image on a slab's front face: a
     ``TraceTextures``, or a list (or ``Signal``) with one entry per slab, each ``None`` or a URL
     served by the session. ``reached`` (an int or a ``Signal``) is the last slab that has been
-    reached: later ones are drawn as ghost outlines, for a sweep through the network.
-    ``register()`` must have run."""
+    reached: later ones are drawn as ghost outlines. ``sweep=True`` adds a transport (Play, a
+    scrubber and a speed) that runs in the browser alone: it sends nothing to the server while it
+    plays, and with ``prefers-reduced-motion`` Play jumps to the end while the scrubber still
+    steps through the layers. ``register()`` must have run."""
     import indah
     from indah.reactive import Signal, computed
 
@@ -192,6 +195,8 @@ def LayerStack(
         props["selected"] = selected
     if reached is not None:
         props["reached"] = reached
+    if sweep:
+        props["sweep"] = True
     node = indah.custom(LAYER_STACK_TYPE, **props)
     if isinstance(textures, TraceTextures):
         # the session is known only once the node is wired; the prop is read after that
@@ -204,15 +209,16 @@ def LayerStack(
     return node
 
 
-def TraceStack(trace: Any, *, selected: Any = None, channel: int = 0) -> Any:
+def TraceStack(trace: Any, *, selected: Any = None, channel: int = 0, sweep: bool = True) -> Any:
     """A ``LayerStack`` of a ``Trace`` with a real feature map on every slab and a slider that
-    picks which channel the faces show. ``selected`` is a ``Signal`` of the chosen slab."""
+    picks which channel the faces show, and (``sweep=True``) a Play button that sweeps the input
+    through the layers. ``selected`` is a ``Signal`` of the chosen slab."""
     from indah import Column, Slider
     from indah.reactive import Signal
 
     chosen = Signal(max(0, int(channel)))
     textures = TraceTextures(trace, chosen)
-    stack = LayerStack(slabs_from_trace(trace), selected=selected, textures=textures)
+    stack = LayerStack(slabs_from_trace(trace), selected=selected, textures=textures, sweep=sweep)
     return Column(
         [stack, Slider(chosen, min=0, max=max(1, textures.channels) - 1, step=1, label="Channel")]
     )
