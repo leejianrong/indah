@@ -51,6 +51,33 @@ In your own app, call `await modelviz.atrace(model, x)` from a handler: it runs 
 
 <indah-live page="models/attention-arcs"></indah-live>
 
+### Fused attention: recompute the weights
+
+Modern models call `scaled_dot_product_attention`, which never builds the weights, so there is nothing to hook. Hook the query and key projections instead and let `softmax_attention` rebuild what the kernel computed:
+
+```python
+def extract(model, x):
+    seen = {}
+    hooks = [
+        model.q_proj.register_forward_hook(lambda _m, _i, out: seen.update(q=out)),
+        model.k_proj.register_forward_hook(lambda _m, _i, out: seen.update(k=out)),
+    ]
+    try:
+        model(x)
+    finally:
+        for h in hooks:
+            h.remove()
+    split = lambda t: t.view(1, -1, HEADS, HEAD_DIM).transpose(1, 2)
+    return softmax_attention(split(seen["q"]), split(seen["k"]), causal=True)
+
+
+trace = attention(model, x, extract=extract, tokens=words)
+```
+
+The names and the head split depend on your model; the test in `tests/torch/test_attention.py` runs this exact recipe.
+
+`examples/trace_text.py` is a complete app: it builds a tiny random-weight GPT-2 from a config (no download), lets a visitor type a sentence, and shows `AttentionMap` and `AttentionArcs` for it. The text is length-capped and limited to the words in a small vocabulary before the model sees it.
+
 ### Try it on your own pictures and digits
 
 Two complete apps in `examples/` do this with torch (your own dependency; the models are built from config, so nothing is downloaded):

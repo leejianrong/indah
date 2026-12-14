@@ -1783,21 +1783,21 @@ def attention(
     tensor of shape ``(heads, T, T)`` or ``(layers, heads, T, T)``, or a list of per-layer
     tensors: write it for fused attention, hooking each layer's query and key and returning
     ``softmax_attention(q, k)``. ``"auto"`` picks ``callable`` if ``extract`` is given, else ``hf``
-    when ``x`` is a dict and ``mha`` otherwise. ``tokens`` labels the rows and columns (``t0``,
-    ``t1`` ... by default); at most ``max_tokens`` (128) are kept and the weights are quantised
-    to bytes on the device and moved to the host once per layer. Runs under ``no_grad`` in eval
-    mode; hooks are removed and training flags restored even on error.
+    when the input (after ``preprocess``) is a dict and ``mha`` otherwise. ``tokens`` labels the
+    rows and columns (``t0``, ``t1`` ... by default); at most ``max_tokens`` (128) are kept and
+    the weights are quantised to bytes on the device and moved to the host once per layer. Runs
+    under ``no_grad`` in eval mode; hooks are removed and training flags restored even on error.
     """
     import torch  # the user's own dependency; indah never installs it
 
     max_tokens = _ceiling("max_tokens", max_tokens, 1, ATTN_MAX_TOKENS)
     if adapter not in ("auto", "hf", "mha", "callable"):
         raise ValueError("adapter must be 'auto', 'hf', 'mha' or 'callable'")
-    if adapter == "auto":
-        adapter = "callable" if extract is not None else "hf" if isinstance(x, dict) else "mha"
     if adapter == "callable" and extract is None:
         raise ValueError("the callable adapter needs extract=(model, x) -> attention tensor")
     data = preprocess(x) if preprocess is not None else x
+    if adapter == "auto":  # decided on what the model will receive, after preprocess
+        adapter = "callable" if extract is not None else "hf" if isinstance(data, dict) else "mha"
     flags = [(m, m.training) for m in model.modules()]
     try:
         model.eval()
@@ -1886,55 +1886,72 @@ def attention_links(
     ]
 
 
-def AttentionMap(attn: AttentionTrace, *, layer: int = 0, head: int = 0, token: int = 0) -> Any:
-    """Attention of one head as a heatmap, with pickers and a table, for an ``AttentionTrace``.
+def _follow(attn: Any) -> Any:
+    """``attn`` as a zero-argument reader: an ``AttentionTrace`` or a ``Signal`` of one."""
+    from .reactive import Signal
 
-    Each column is a query token and each row a token it may attend to (rows are labelled with the
-    tokens when there are at most 64), so a column shows where that token looks. Sliders choose the
-    layer, the head and the query token (whose column is outlined); a table lists the tokens it
-    attends to most, with their weights, for anyone who cannot read the colours. A decoder's causal
-    mask is noted in the text. Labels are escaped as data, never as markup."""
+    return (lambda: attn.value) if isinstance(attn, Signal) else (lambda: attn)
+
+
+def AttentionMap(attn: Any, *, layer: int = 0, head: int = 0, token: int = 0) -> Any:
+    """Attention of one head as a heatmap, with pickers and a table.
+
+    ``attn`` is an ``AttentionTrace`` or a ``Signal`` of one (a new input updates the view in
+    place; the rows then carry no token labels, because a heatmap's labels are fixed when it is
+    built, so read the tokens from the summary and the table). Each column is a query token and
+    each row a token it may attend to (rows are labelled with the tokens for a fixed trace of at
+    most 64 tokens), so a column shows where that token looks. Sliders choose the layer, the head
+    and the query token (whose column is outlined); a table lists the tokens it attends to most,
+    with their weights, for anyone who cannot read the colours. A decoder's causal mask is noted
+    in the text. Labels are escaped as data, never as markup."""
     from . import components as c
     from .reactive import Signal, computed
 
-    layers, n = attn.layers, len(attn.tokens)
-    layer_sig = Signal(max(0, min(layer, len(layers) - 1)))
+    current = _follow(attn)
+    first = current()
+    layer_sig = Signal(max(0, min(layer, len(first.layers) - 1)))
     head_sig = Signal(max(0, head))
-    token_sig = Signal(max(0, min(token, n - 1)))
+    token_sig = Signal(max(0, min(token, len(first.tokens) - 1)))
 
     def at_layer() -> int:
-        return max(0, min(int(layer_sig.value), len(layers) - 1))
+        return max(0, min(int(layer_sig.value), len(current().layers) - 1))
 
     def at_head() -> int:
-        return max(0, min(int(head_sig.value), layers[at_layer()]["heads"] - 1))
+        return max(0, min(int(head_sig.value), current().layers[at_layer()]["heads"] - 1))
 
     def at_token() -> int:
-        return max(0, min(int(token_sig.value), n - 1))
+        return max(0, min(int(token_sig.value), len(current().tokens) - 1))
 
-    matrix = computed(lambda: attn.matrix(at_layer(), at_head()))
+    matrix = computed(lambda: current().matrix(at_layer(), at_head()))
 
     def z() -> list[list[float]]:
         m = matrix.value  # m[i][j]: token i attends to j -> column i (x), row j (y)
+        n = len(m)
         return [[round(m[i][j] / 255, 3) for j in range(n)] for i in range(n)]
 
     def links() -> list[dict[str, Any]]:
-        return attention_links(attn.tokens, matrix.value, at_token())
+        return attention_links(current().tokens, matrix.value, at_token())
 
     def summary() -> str:
-        m = matrix.value
-        causal = " Causal: a token sees only the ones before it." if attention_is_causal(m) else ""
         found = links()
+        causal = (
+            " Causal: a token sees only the ones before it."
+            if attention_is_causal(matrix.value)
+            else ""
+        )
         look = ", ".join(f"{x['token']} ({x['weight']:.2f})" for x in found[:3]) or "nothing"
-        name = layers[at_layer()]["name"]
+        name = current().layers[at_layer()]["name"]
+        heads = current().layers[at_layer()]["heads"]
         return (
-            f"{name[:1].upper()}{name[1:]}, head {at_head()} of {layers[at_layer()]['heads']}. "
-            f"Token {at_token()} ({attn.tokens[at_token()]}) looks most at {look}.{causal}"
+            f"{name[:1].upper()}{name[1:]}, head {at_head()} of {heads}. "
+            f"Token {at_token()} ({current().tokens[at_token()]}) looks most at {look}.{causal}"
         )
 
     def mark() -> int:
         found = links()
         return found[0]["position"] if found else -1
 
+    fixed = not isinstance(attn, Signal)
     return c.Column(
         [
             c.Heatmap(
@@ -1947,19 +1964,23 @@ def AttentionMap(attn: AttentionTrace, *, layer: int = 0, head: int = 0, token: 
                 title="Attention",
                 x_label="query token",
                 y_label="attended token",
-                row_labels=attn.tokens if n <= 64 else None,
+                row_labels=first.tokens if fixed and len(first.tokens) <= 64 else None,
                 mark_x=at_token,
                 mark_y=mark,
             ),
-            c.Slider(layer_sig, min=0, max=len(layers) - 1, step=1, label="Layer"),
+            c.Slider(
+                layer_sig, min=0, max=lambda: len(current().layers) - 1, step=1, label="Layer"
+            ),
             c.Slider(
                 head_sig,
                 min=0,
-                max=lambda: layers[at_layer()]["heads"] - 1,
+                max=lambda: current().layers[at_layer()]["heads"] - 1,
                 step=1,
                 label="Head",
             ),
-            c.Slider(token_sig, min=0, max=n - 1, step=1, label="Query token"),
+            c.Slider(
+                token_sig, min=0, max=lambda: len(current().tokens) - 1, step=1, label="Query token"
+            ),
             c.Text(computed(summary), variant="label"),
             c.DataFrame(links, label="Strongest links"),
         ]
@@ -2008,30 +2029,48 @@ def attention_arcs(
     return nodes, edges
 
 
-def AttentionArcs(attn: AttentionTrace, *, layer: int = 0, head: int = 0, height: int = 0) -> Any:
+def AttentionArcs(attn: Any, *, layer: int = 0, head: int = 0, height: int = 0) -> Any:
     """Token-to-token attention as lines between two columns of tokens (the head view of bertviz).
 
-    Click a token on the left to keep only the lines from it, or one on the right to keep only the
-    lines into it. Sliders choose the layer and head. Built from ``Graph``, so it needs no extra
-    script and follows the app's theme; the table in ``AttentionMap`` is the text alternative."""
+    ``attn`` is an ``AttentionTrace`` or a ``Signal`` of one. Click a token on the left to keep
+    only the lines from it, or one on the right to keep only the lines into it. Sliders choose the
+    layer and head. Built from ``Graph``, so it needs no extra script and follows the app's
+    theme; the table in ``AttentionMap`` is the text alternative. ``height`` defaults to fit the
+    tokens of the first trace."""
     from . import components as c
     from .reactive import Signal, computed
 
-    layers, n = attn.layers, len(attn.tokens)
-    layer_sig = Signal(max(0, min(layer, len(layers) - 1)))
+    current = _follow(attn)
+    first = current()
+    layer_sig = Signal(max(0, min(layer, len(first.layers) - 1)))
     head_sig = Signal(max(0, head))
-    picked = Signal(None)  # a node id once a token is clicked (Graph checks it is a real node)
+    picked = Signal(None)  # a node id once a token is clicked
 
     def at_layer() -> int:
-        return max(0, min(int(layer_sig.value), len(layers) - 1))
+        return max(0, min(int(layer_sig.value), len(current().layers) - 1))
 
     def at_head() -> int:
-        return max(0, min(int(head_sig.value), layers[at_layer()]["heads"] - 1))
+        return max(0, min(int(head_sig.value), current().layers[at_layer()]["heads"] - 1))
 
-    built = computed(lambda: attention_arcs(attn.tokens, attn.matrix(at_layer(), at_head())))
+    built = computed(
+        lambda: attention_arcs(current().tokens, current().matrix(at_layer(), at_head()))
+    )
+
+    class Pick:
+        """The clicked node, or None when a new trace no longer has it (Graph refuses stale ids)."""
+
+        @property
+        def value(self) -> str | None:
+            who = picked.value
+            return who if who in {n["id"] for n in built.value[0]} else None
+
+        def set(self, node: str | None) -> None:
+            picked.set(node)
+
+    pick = Pick()
 
     def highlight() -> dict[str, list[str]] | None:
-        who = picked.value
+        who = pick.value
         if not isinstance(who, str) or who[:1] not in ("q", "k"):
             return None
         want = (lambda e: e["source"] == who) if who[0] == "q" else (lambda e: e["target"] == who)
@@ -2048,14 +2087,20 @@ def AttentionArcs(attn: AttentionTrace, *, layer: int = 0, head: int = 0, height
                 directed=False,
                 update="keep",
                 legend=False,
-                height=height or max(200, n * ARC_Y_GAP + 60),
-                selected=picked,
+                height=height or max(200, len(first.tokens) * ARC_Y_GAP + 60),
+                selected=pick,
                 highlight=highlight,
                 label="Attention between tokens",
             ),
-            c.Slider(layer_sig, min=0, max=len(layers) - 1, step=1, label="Layer"),
             c.Slider(
-                head_sig, min=0, max=lambda: layers[at_layer()]["heads"] - 1, step=1, label="Head"
+                layer_sig, min=0, max=lambda: len(current().layers) - 1, step=1, label="Layer"
+            ),
+            c.Slider(
+                head_sig,
+                min=0,
+                max=lambda: current().layers[at_layer()]["heads"] - 1,
+                step=1,
+                label="Head",
             ),
         ]
     )

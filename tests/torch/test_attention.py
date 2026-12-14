@@ -62,3 +62,41 @@ def test_hf_adapter_on_a_tiny_random_config():
     got = attention(model, ids)
     assert len(got.layers) == 2 and got.layers[0]["heads"] == 4 and len(got.tokens) == 7
     rows_sum_to_one(got)
+
+
+def test_recipe_for_fused_attention_with_hooked_queries_and_keys():
+    """The documented recipe: hook q and k, recompute softmax(QK^T), match what SDPA used."""
+    import torch.nn.functional as F
+
+    class Fused(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q, self.k, self.v = (nn.Linear(16, 16) for _ in range(3))
+
+        def forward(self, x):
+            split = lambda t: t.view(1, -1, 4, 4).transpose(1, 2)  # noqa: E731
+            return F.scaled_dot_product_attention(
+                split(self.q(x)), split(self.k(x)), split(self.v(x)), is_causal=True
+            )
+
+    torch.manual_seed(2)
+    model = Fused()
+
+    def extract(m, x):
+        seen = {}
+        hooks = [
+            m.q.register_forward_hook(lambda _m, _i, out: seen.update(q=out)),
+            m.k.register_forward_hook(lambda _m, _i, out: seen.update(k=out)),
+        ]
+        try:
+            m(x)
+        finally:
+            for h in hooks:
+                h.remove()
+        split = lambda t: t.view(1, -1, 4, 4).transpose(1, 2)  # noqa: E731
+        return softmax_attention(split(seen["q"]), split(seen["k"]), causal=True)
+
+    got = attention(model, torch.randn(1, 5, 16), extract=extract)
+    assert got.layers[0]["heads"] == 4 and len(got.tokens) == 5
+    rows_sum_to_one(got)
+    assert got.matrix(0, 0)[0][1:] == [0, 0, 0, 0]
