@@ -78,6 +78,22 @@ The names and the head split depend on your model; the test in `tests/torch/test
 
 `examples/trace_text.py` is a complete app: it builds a tiny random-weight GPT-2 from a config (no download), lets a visitor type a sentence, and shows `AttentionMap` and `AttentionArcs` for it. The text is length-capped and limited to the words in a small vocabulary before the model sees it.
 
+### A picture through the layers, as slabs
+
+The separate package `indah-modelviz` (`pip install indah-modelviz`; it depends on indah and never on torch) draws a traced picture as slabs: the front face of each layer is its real feature map, the depth is the channel count, and the colour is the layer type.
+
+```python
+import indah_modelviz
+from indah.modelviz import trace
+
+indah_modelviz.register()
+view = indah_modelviz.TraceStack(trace(model, x))  # a Trace, or a Signal of one
+```
+
+Press **Play** to sweep the input through the network, drag the scrubber to stop on a layer, click a slab (or use the arrow keys) to select it, and move the **Channel** slider to change which channel the faces show. The sweep runs in the browser and sends nothing while it plays; with `prefers-reduced-motion` Play jumps to the end and the scrubber still steps through the layers. A collapsible list of the same layers is the text alternative. It is a single same-origin script served through indah's component bridge, so it runs under `csp="strict"`, and it is only the package you install: nothing is added to indah itself.
+
+`examples/trace_cnn_slabs.py` is a complete app: upload a picture and watch it sweep through a small CNN. The Studio has the same page (Models, "A picture through the layers") when you run it locally; the docs' browser runtime cannot install the package, so there is no live embed here.
+
 ### Try it on your own pictures and digits
 
 Two complete apps in `examples/` do this with torch (your own dependency; the models are built from config, so nothing is downloaded):

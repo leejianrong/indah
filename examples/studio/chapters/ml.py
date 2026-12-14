@@ -176,6 +176,45 @@ def arcs_check(pw) -> None:
     expect(page.locator(".graph-canvas")).to_be_visible()
 
 
+def _modelviz_package():
+    """The separate indah-modelviz distribution, from the repo tree when it is not installed."""
+    import sys
+    from pathlib import Path
+
+    try:
+        import indah_modelviz
+    except ImportError:
+        src = Path(__file__).resolve().parents[3] / "packages" / "modelviz" / "src"
+        if not src.is_dir():
+            return None
+        sys.path.insert(0, str(src))
+        import indah_modelviz
+    indah_modelviz.register()
+    return indah_modelviz
+
+
+def slabs(ctx: indah.Context) -> indah.Component:
+    package = _modelviz_package()
+    if package is None:
+        return indah.Text("This page needs the separate package: pip install indah-modelviz")
+    return package.TraceStack(modelviz.Trace.from_json(TRACE_CNN))
+
+
+def slabs_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    host = page.locator("indah-x-layer-stack")
+    expect(host.locator("canvas")).to_be_visible()
+    page.wait_for_function(
+        "() => { const e = document.querySelector('indah-x-layer-stack');"
+        " return e._images.size > 0 && [...e._images.values()].every((i) => i.naturalWidth); }"
+    )
+    host.get_by_label("Speed").select_option("4")
+    host.get_by_role("button", name="Play").click()
+    page.wait_for_function("() => document.querySelector('indah-x-layer-stack')._step === 7")
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -275,6 +314,23 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(56,),
             check=arcs_check,
+        ),
+        Page(
+            slug="slabs",
+            title="A picture through the layers",
+            summary=(
+                "The same traced 7 as slabs: the front face is each layer's real feature map, the "
+                "depth is the channel count. Press Play to sweep through the network, scrub to "
+                "stop on a layer, click a slab to select it, and pick which channel the faces show."
+            ),
+            build=slabs,
+            docs="models.md",
+            adr=(56,),
+            check=slabs_check,
+            local_only=(
+                "it needs the separate indah-modelviz package (a browser module), which the "
+                "docs' browser runtime does not install"
+            ),
         ),
         Page(
             slug="diagram",
