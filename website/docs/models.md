@@ -96,6 +96,8 @@ Press **Play** to sweep the input through the network, drag the scrubber to stop
 
 `PatchAttention(picture_bytes, attention_trace, grid=(14, 14))` adds the attention: click a patch (or the class token) and every patch is shaded by how much attention it gets from that token, with its share printed in it; sliders pick the layer and the head, and a sentence names the strongest links. The attention trace has the class token first and then the patches in reading order (`indah.modelviz.attention` of a Hugging Face ViT gives exactly that).
 
+`EncoderBlock(flow)` draws one transformer encoder block as a flow chart: norm, attention, add, norm, MLP, add, with the residual connections as arcs on the side. Give it the `flow` of `inspect_model(block, x, graph="fx")` and it follows your model's real dataflow (neighbouring operations of one kind fold into one box, and every edge that skips a box is a residual arc); with no flow it draws the standard pre-norm block. **Play** sends a pulse down the column while a second pulse takes each arc and meets it at the add; it runs in the browser, sends nothing, and jumps to the end under `prefers-reduced-motion`. `scores=class_scores(logits, labels)` adds the head's top classes as bars. Click a box or use the arrow keys to select it.
+
 `examples/trace_cnn_slabs.py` is a complete app: upload a picture and watch it sweep through a small CNN. The Studio has the same page (Models, "A picture through the layers") when you run it locally; the docs' browser runtime cannot install the package, so there is no live embed here.
 
 ### Try it on your own pictures and digits

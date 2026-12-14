@@ -13,6 +13,9 @@ from typing import Any
 __all__ = [
     "LAYER_STACK_TYPE",
     "LayerStack",
+    "EncoderBlock",
+    "class_scores",
+    "encoder_block_spec",
     "PatchAttention",
     "PatchView",
     "TraceStack",
@@ -24,6 +27,9 @@ __all__ = [
 
 LAYER_STACK_TYPE = "layer-stack"
 PATCH_VIEW_TYPE = "patch-view"
+ENCODER_BLOCK_TYPE = "encoder-block"
+MAX_BLOCK_NODES = 24
+BLOCK_KINDS = ("input", "norm", "attn", "mlp", "add", "head", "other")
 MAX_PICTURE_BYTES = 8_000_000
 MAX_GRID = 16  # patches along a side: 16 x 16 = 256 tokens (plus the class token)
 MAX_SLABS = 256
@@ -46,6 +52,12 @@ def register() -> None:
     indah.register_component(
         PATCH_VIEW_TYPE,
         module=files.joinpath("patch_view.js").read_bytes(),
+        events=["select"],
+        fallback="summary",
+    )
+    indah.register_component(
+        ENCODER_BLOCK_TYPE,
+        module=files.joinpath("encoder_block.js").read_bytes(),
         events=["select"],
         fallback="summary",
     )
@@ -424,6 +436,156 @@ def PatchAttention(
             Text(computed(sentence), variant="label"),
         ]
     )
+
+
+STANDARD_BLOCK = (
+    [
+        {"name": "tokens in", "kind": "input"},
+        {"name": "layer norm", "kind": "norm"},
+        {"name": "multi-head attention", "kind": "attn"},
+        {"name": "add", "kind": "add"},
+        {"name": "layer norm", "kind": "norm"},
+        {"name": "MLP", "kind": "mlp"},
+        {"name": "add", "kind": "add"},
+    ],
+    [[0, 3], [3, 6]],
+)
+
+
+def _block_kind(op: str, name: str) -> str:
+    text = name.lower()
+    if op == "placeholder":
+        return "input"
+    if op == "output":
+        return "head"
+    if "norm" in text or text.startswith("ln"):
+        return "norm"
+    if "attn" in text or "attention" in text:
+        return "attn"
+    if op != "call_module" and text.split("_")[0] in {"add", "iadd", "radd"}:
+        return "add"
+    if any(
+        k in text for k in ("mlp", "ffn", "feed", "fc", "linear", "gelu", "act", "dropout", "proj")
+    ):
+        return "mlp"
+    return "other"
+
+
+def encoder_block_spec(flow: Any = None) -> tuple[list[dict[str, str]], list[list[int]]]:
+    """The boxes and residual arcs of an encoder block: ``(nodes, arcs)``.
+
+    With no ``flow`` it is the standard pre-norm block (norm, attention, add, norm, MLP, add). With
+    the ``flow`` of ``inspect_model(model, x, graph="fx")`` (a ``ModelInfo``, or its ``flow`` dict)
+    it follows your model's real dataflow: neighbouring operations of one kind fold into one box
+    (``fc1``, ``act``, ``fc2`` become one MLP) and every edge that skips over a box is a residual
+    arc. A flow that is missing, empty or too big gives the standard block, so a view built on it
+    never goes blank."""
+    flow = getattr(flow, "flow", flow)
+    raw = flow.get("nodes") if isinstance(flow, dict) else None
+    edges = flow.get("edges") if isinstance(flow, dict) else None
+    if not raw or not isinstance(edges, list) or len(raw) > 4000:
+        return [dict(n) for n in STANDARD_BLOCK[0]], [list(a) for a in STANDARD_BLOCK[1]]
+    boxes: list[dict[str, str]] = []
+    owner: list[int] = []
+    for n in raw:
+        kind = _block_kind(str(n.get("op")), str(n.get("target") or n.get("name") or ""))
+        if boxes and kind == boxes[-1]["kind"] and kind in ("mlp", "norm", "other"):
+            owner.append(len(boxes) - 1)
+            continue
+        label = {
+            "input": "tokens in",
+            "norm": "layer norm",
+            "attn": "multi-head attention",
+            "mlp": "MLP",
+            "add": "add",
+            "head": "output",
+        }.get(kind) or str(n.get("name"))[:30]
+        boxes.append({"name": label, "kind": kind})
+        owner.append(len(boxes) - 1)
+    if len(boxes) > MAX_BLOCK_NODES:
+        return [dict(n) for n in STANDARD_BLOCK[0]], [list(a) for a in STANDARD_BLOCK[1]]
+    arcs: list[list[int]] = []
+    for edge in edges:
+        if not (isinstance(edge, (list, tuple)) and len(edge) == 2):
+            continue
+        a, b = edge
+        if type(a) is int and type(b) is int and 0 <= a < len(owner) and 0 <= b < len(owner):
+            a, b = owner[a], owner[b]
+            if b - a > 1 and [a, b] not in arcs:
+                arcs.append([a, b])
+    return boxes, arcs
+
+
+def class_scores(logits: Any, labels: Any, top: int = 5) -> list[dict[str, Any]]:
+    """The top ``top`` classes as ``[{"label", "value"}]``, the values the softmax of ``logits``."""
+    import math
+
+    values = [float(v) for v in logits]
+    if not values or len(values) != len(labels) or not all(math.isfinite(v) for v in values):
+        raise ValueError("logits and labels must be the same length, and finite")
+    peak = max(values)
+    exps = [math.exp(v - peak) for v in values]
+    total = sum(exps)
+    ranked = sorted(range(len(values)), key=lambda i: -exps[i])[: max(1, min(int(top), 10))]
+    return [{"label": str(labels[i])[:18], "value": round(exps[i] / total, 4)} for i in ranked]
+
+
+def EncoderBlock(
+    flow: Any = None,
+    *,
+    scores: Any = None,
+    selected: Any = None,
+    on_select: Callable[[int], Any] | None = None,
+) -> Any:
+    """One transformer encoder block as a flow chart with its residual arcs.
+
+    ``flow`` is the output of ``inspect_model(..., graph="fx")`` for your block or model (a
+    ``ModelInfo`` or its ``flow``), or a ``Signal`` of one; without it the standard pre-norm block
+    is drawn (see ``encoder_block_spec``). Play sends a pulse down the column while a second pulse
+    takes each residual arc and meets it at the add. It runs in the browser and sends nothing, and
+    ``prefers-reduced-motion`` jumps to the end. ``scores`` (a list or ``Signal`` of the
+    ``class_scores`` output) adds the head's class bars. Click a box or use the arrow keys to select
+    one: ``selected`` gets its index. ``register()`` must have run."""
+    import indah
+    from indah.reactive import computed
+
+    spec = computed(lambda: encoder_block_spec(_read(flow)))
+
+    def pick(detail: Any) -> None:
+        index = detail.get("index") if isinstance(detail, dict) else None
+        if type(index) is not int or not 0 <= index < len(spec.value[0]):
+            return
+        if selected is not None and hasattr(selected, "set"):
+            selected.set(index)
+        if on_select is not None:
+            on_select(index)
+
+    nodes, arcs = spec.value
+    node = indah.custom(
+        ENCODER_BLOCK_TYPE,
+        summary=f"An encoder block of {len(nodes)} steps with {len(arcs)} residual connections",
+        on_select=pick,
+    )
+    node._bindings["nodes"] = computed(lambda: spec.value[0])
+    node._bindings["arcs"] = computed(lambda: spec.value[1])
+    if scores is not None:
+
+        def bars() -> list[dict[str, Any]]:
+            got = _read(scores)
+            ok = isinstance(got, (list, tuple)) and len(got) <= 10
+            ok = ok and all(
+                isinstance(g, dict) and isinstance(g.get("value"), (int, float)) for g in got or []
+            )
+            return (
+                [{"label": str(g.get("label", ""))[:18], "value": float(g["value"])} for g in got]
+                if ok
+                else []
+            )
+
+        node._bindings["scores"] = computed(bars)
+    if selected is not None and hasattr(selected, "value"):
+        node._bindings["selected"] = computed(lambda: selected.value)
+    return node
 
 
 def _read(value: Any) -> Any:

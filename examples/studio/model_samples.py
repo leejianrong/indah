@@ -171,3 +171,38 @@ def sample_patch_attention(rows: int = 8, cols: int = 8) -> str:
 
     tokens = ["CLS"] + [f"r{p // cols}c{p % cols}" for p in range(rows * cols)]
     return AttentionTrace(tokens, layers).to_json()
+
+
+def _fx(op: str, name: str) -> dict[str, str]:
+    return {"op": op, "name": name, "target": name}
+
+
+# The torch.fx dataflow of a tiny pre-norm encoder block, as inspect_model(graph="fx") records it
+# (stored, so the page needs no torch).
+ENCODER_FLOW = {
+    "nodes": [
+        _fx("placeholder", "x"),
+        _fx("call_module", "ln1"),
+        _fx("call_module", "attn"),
+        _fx("call_function", "add"),
+        _fx("call_module", "ln2"),
+        _fx("call_module", "mlp.fc1"),
+        _fx("call_module", "mlp.act"),
+        _fx("call_module", "mlp.fc2"),
+        _fx("call_function", "add_1"),
+        _fx("output", "output"),
+    ],
+    "edges": [
+        [0, 1],
+        [1, 2],
+        [2, 3],
+        [0, 3],
+        [3, 4],
+        [4, 5],
+        [5, 6],
+        [6, 7],
+        [7, 8],
+        [3, 8],
+        [8, 9],
+    ],
+}
