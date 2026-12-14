@@ -10,7 +10,7 @@ from collections.abc import Callable
 from importlib import resources
 from typing import Any
 
-__all__ = ["LAYER_STACK_TYPE", "LayerStack", "register", "validate_slabs"]
+__all__ = ["LAYER_STACK_TYPE", "LayerStack", "register", "slabs_from_trace", "validate_slabs"]
 
 LAYER_STACK_TYPE = "layer-stack"
 MAX_SLABS = 256
@@ -49,6 +49,47 @@ def validate_slabs(slabs: Any) -> list[dict[str, Any]]:
             if type(v) is not int or not 1 <= v <= MAX_DIM:
                 raise ValueError(f"slab {i}: {key} must be an integer from 1 to {MAX_DIM}")
         out.append(dict(slab))
+    return out
+
+
+_NAME_KINDS = (
+    ("pool", "pool"),
+    ("norm", "norm"),
+    ("conv", "conv"),
+    ("fc", "dense"),
+    ("linear", "dense"),
+    ("dense", "dense"),
+    ("head", "dense"),
+)
+
+
+def slabs_from_trace(trace: Any, kinds: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Slabs for a ``LayerStack`` from an ``indah.modelviz.Trace`` (or anything with ``layers``).
+
+    A 4-D layer (``1 x C x H x W``) becomes ``c, h, w``, a 3-D one (tokens by width) ``features``,
+    a 2-D one a ``dense`` slab of ``c`` neurons. The type comes from ``kinds`` (layer name to type)
+    if it names the layer, else from the name (``pool``, ``norm``, ``conv``, ``fc``...), else from
+    the layer's shape. Layers past the 256-slab limit are dropped."""
+    kinds = kinds or {}
+    out: list[dict[str, Any]] = []
+    for layer in list(trace.layers)[:MAX_SLABS]:
+        shape = [max(1, int(d)) for d in layer["shape"]]
+        name = str(layer["name"])[:80]
+        if len(shape) >= 4:
+            c, h, w = shape[1], shape[2], shape[3]
+            fallback = "conv"
+        elif len(shape) == 3:
+            c, h, w = shape[2], shape[1], 1
+            fallback = "features"
+        else:
+            c, h, w = shape[-1], 1, 1
+            fallback = "dense"
+        kind = kinds.get(name) or next(
+            (k for key, k in _NAME_KINDS if key in name.lower()), fallback
+        )
+        out.append(
+            {"name": name, "kind": kind if kind in KINDS else "other", "c": c, "h": h, "w": w}
+        )
     return out
 
 

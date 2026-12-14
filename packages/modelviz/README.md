@@ -12,6 +12,18 @@ rows = [{"name": "conv1", "kind": "conv", "c": 8, "h": 28, "w": 28}]
 view = indah_modelviz.LayerStack(rows, on_select=print)
 ```
 
+`LayerStack` draws each layer as an oblique slab on a canvas: the front face is the spatial size
+(width and height, log scaled), the depth is the channel count, and the colour is the layer type
+(`input`, `conv`, `pool`, `features`, `dense`, `norm`, `other`). Click a slab, or focus the canvas and
+use the arrow keys, Home and End; the choice is written to `selected` and passed to `on_select`. A
+collapsible list of the same layers is the text alternative. A trace feeds it directly:
+
+```python
+from indah.modelviz import trace
+
+slabs = indah_modelviz.slabs_from_trace(trace(model, x))  # types guessed from layer names
+```
+
 It depends on `indah` and on nothing else. It never imports torch; the data comes from
 `indah.modelviz` (`trace`, `inspect_model`), which duck-types the user's own torch.
 

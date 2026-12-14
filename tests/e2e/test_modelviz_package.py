@@ -64,12 +64,41 @@ def test_layer_stack_renders_selects_and_follows_a_signal(mv):
             try:
                 page = browser.new_page()
                 page.goto(handle.url)
-                expect(page.get_by_role("button", name="conv1")).to_be_visible()
+                canvas = page.locator("indah-x-layer-stack canvas")
+                expect(canvas).to_be_visible()
+                expect(canvas).to_have_attribute(
+                    "aria-label", "Network with 2 layers: conv1, pool1"
+                )
+                # the geometry is plain boxes: a bigger map gets a bigger face
+                boxes = page.evaluate(
+                    "(s) => customElements.get('indah-x-layer-stack').layout(s)",
+                    slabs.value,
+                )
+                assert (
+                    boxes[0]["width"] > boxes[1]["width"]
+                    and boxes[0]["height"] > boxes[1]["height"]
+                )
+                assert boxes[1]["x"] > boxes[0]["x"] + boxes[0]["width"]  # no overlap
+                # keyboard: focus the canvas, arrow to the second slab
+                canvas.focus()
+                page.keyboard.press("ArrowRight")
+                expect(page.get_by_text("picked 0")).to_be_visible()
+                page.keyboard.press("ArrowRight")
+                expect(page.get_by_text("picked 1")).to_be_visible()
+                # a click on the first slab's front face selects it
+                shot = page.locator("indah-x-layer-stack").bounding_box()
+                shift = page.evaluate("document.querySelector('indah-x-layer-stack')._shift")
+                canvas.click(position={"x": boxes[0]["x"] + shift + 10, "y": 100})
+                expect(page.get_by_text("picked 0")).to_be_visible()
+                # the text list is the alternative: same selection, same event
+                page.get_by_text("Layers as a list").click()
                 page.get_by_role("button", name="pool1").click()
                 expect(page.get_by_text("picked 1")).to_be_visible()
                 expect(page.get_by_role("button", name="pool1")).to_have_attribute(
                     "aria-pressed", "true"
                 )
+                assert shot and shot["height"] > 200
+                page.screenshot(path=__import__("os").environ.get("LAYERSTACK_SHOT", "/dev/null"))
                 slabs.set([{"name": "fc", "kind": "dense", "c": 10, "h": 1, "w": 1}])
                 expect(page.get_by_role("button", name="fc")).to_be_visible()
                 expect(page.get_by_role("button", name="conv1")).to_have_count(0)
