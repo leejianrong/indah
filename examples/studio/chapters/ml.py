@@ -1,0 +1,107 @@
+"""Chapter: machine-learning models (ADR-0055): see a network's structure, no torch needed here."""
+
+from __future__ import annotations
+
+import indah
+from indah import modelviz
+
+from ..core import Chapter, Page
+from ..model_samples import CNN, TRANSFORMER_BLOCK
+
+
+def architecture(ctx: indah.Context) -> indah.Component:
+    info = modelviz.ModelInfo.from_json(CNN)
+    return modelviz.ModelView(info, depth=2, height=420)
+
+
+def architecture_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.get_by_text("Select a module to see its shapes and parameters.")).to_be_visible()
+    expect(page.get_by_role("button", name="Outline")).to_be_visible()
+
+
+def transformer(ctx: indah.Context) -> indah.Component:
+    info = modelviz.ModelInfo.from_json(TRANSFORMER_BLOCK)
+    return modelviz.ModelView(info, depth=1, height=420)
+
+
+def transformer_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    expect(pw.page.get_by_text("Select a module to see its shapes and parameters.")).to_be_visible()
+
+
+def diagram(ctx: indah.Context) -> indah.Component:
+    info = modelviz.ModelInfo.from_json(CNN)
+    depth = indah.Signal(0.0)
+    return indah.Column(
+        children=[
+            indah.Slider(depth, min=0, max=3, step=1, label="Depth"),
+            indah.Svg(
+                lambda: modelviz.model_svg(info, depth=int(depth.value)),
+                label="Block diagram of the model",
+            ),
+        ]
+    )
+
+
+def diagram_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.get_by_text("(8 inside)")).to_be_visible()
+    expect(page.get_by_text("Conv2d")).to_have_count(0)  # depth 0 folds the layers
+    slider = page.get_by_role("slider")
+    slider.focus()
+    slider.press("ArrowRight")
+    expect(page.get_by_text("0: Conv2d").first).to_be_visible()
+
+
+CHAPTER = Chapter(
+    slug="models",
+    title="Models",
+    blurb=(
+        "See a neural network's structure: a graph you can click, a diagram you can save. The "
+        "pages here read a stored description of a model, so they need no torch; on your own "
+        "machine `modelviz.inspect_model(model, example_input)` makes one from a live model."
+    ),
+    order=65,
+    pages=[
+        Page(
+            slug="architecture",
+            title="Architecture of a CNN",
+            summary=(
+                "`ModelView` draws the module tree as a graph. Click a block to see its shapes "
+                "and parameters; a folded block opens when selected. The outline below is the "
+                "keyboard path."
+            ),
+            build=architecture,
+            docs="models.md",
+            adr=(55,),
+            check=architecture_check,
+        ),
+        Page(
+            slug="transformer",
+            title="A transformer block",
+            summary="The same view on one transformer block: attention, two norms and an MLP.",
+            build=transformer,
+            docs="models.md",
+            adr=(55,),
+            check=transformer_check,
+        ),
+        Page(
+            slug="diagram",
+            title="A diagram you can save",
+            summary=(
+                "`model_svg` returns SVG text, drawn here by an `Svg`. Pass `themed=False` for a "
+                "file with fixed colours to hand to a `Download`."
+            ),
+            build=diagram,
+            docs="models.md",
+            adr=(55,),
+            check=diagram_check,
+        ),
+    ],
+)

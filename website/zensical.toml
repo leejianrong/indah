@@ -26,6 +26,7 @@ nav = [
     { "Dashboard recipes" = "dashboards.md" },
     { "Validate a form" = "forms.md" },
     { "Draw a graph" = "graph.md" },
+    { "See how a model is built" = "models.md" },
     { "Add several pages" = "routing.md" },
     { "Host an app for real users" = [
       { "Overview" = "hosting.md" },
