@@ -41,6 +41,12 @@ For an MLP, `MLPView(trace)` draws the neurons in columns, coloured by their act
 
 In your own app, call `await modelviz.atrace(model, x)` from a handler: it runs the pass off the event loop, one at a time, and raises `TraceBusy` rather than stacking passes on one model or GPU. Decode and size-check a visitor's picture in your own `preprocess`; a visitor's input is untrusted data.
 
+### Attention heads
+
+`attention(model, x)` captures the attention weights of one input: from a Hugging Face model with `output_attentions` (load it with `attn_implementation="eager"`, because fused attention never builds the weights), from `nn.MultiheadAttention`, or from a function you write (`softmax_attention(q, k)` recomputes the weights from hooked queries and keys). `AttentionMap(trace)` shows one head as a heatmap: each column is a query token, each row a token it may look at, with sliders for the layer, the head and the token, and a table of that token's strongest links. A decoder's causal mask is noted for you. At most 128 tokens and 64 heads are kept, as bytes.
+
+<indah-live page="models/attention"></indah-live>
+
 ### Try it on your own pictures and digits
 
 Two complete apps in `examples/` do this with torch (your own dependency; the models are built from config, so nothing is downloaded):

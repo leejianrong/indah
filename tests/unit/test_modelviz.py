@@ -1260,3 +1260,68 @@ def test_aattention_shares_the_trace_slot(attn_env):
         return await modelviz.aattention(AttnModel(layers=1, heads=1, t=2), {"x": 1})
 
     assert len(asyncio.run(go()).layers) == 1
+
+
+def sample_attention(causal=True):
+    """2 layers, 2 heads, 4 tokens: head 0 looks at the previous token, head 1 at the first."""
+    t = 4
+
+    def head(rule):
+        rows = []
+        for i in range(t):
+            row = [0] * t
+            row[rule(i)] = 255
+            rows.append(row)
+        return rows
+
+    def layer(name, rules):
+        raw = bytes(v for rule in rules for row in head(rule) for v in row)
+        return {"name": name, "heads": len(rules), "data": base64.b64encode(raw).decode()}
+
+    prev = lambda i: max(0, i - 1)  # noqa: E731
+    first = lambda i: 0  # noqa: E731
+    layers = [layer("layer 0", [prev, first]), layer("layer 1", [first, prev])]
+    return modelviz.AttentionTrace(["The", "cat", "sat", "down"], layers)
+
+
+@pytest.mark.unit
+def test_attention_links_and_causal_detection():
+    m = sample_attention().matrix(0, 0)
+    assert modelviz.attention_is_causal(m)
+    assert not modelviz.attention_is_causal([[0, 255], [255, 0]])
+    assert not modelviz.attention_is_causal([[255]])
+    found = modelviz.attention_links(["The", "cat", "sat", "down"], m, 2)
+    assert found == [{"rank": 1, "token": "cat", "position": 1, "weight": 1.0}]  # zeros left out
+    spread = modelviz.attention_links(list("abc"), [[85, 85, 85]] * 3, 0, top=2)
+    assert [x["position"] for x in spread] == [0, 1]  # ties keep position order
+
+
+@pytest.mark.unit
+def test_attention_map_pickers_drive_heatmap_summary_and_table():
+    view = modelviz.AttentionMap(sample_attention(), token=2)
+    heat, layer, head, token, text, table = view.children
+    props = heat.reactive_props()
+    assert props["z"]()[2][1] == 1.0  # column 2 (query "sat"), row 1 ("cat")
+    assert props["markX"]() == 2 and props["markY"]() == 1
+    assert "Layer 0, head 0 of 2" in text._source.value and "Causal" in text._source.value
+    assert "sat" in text._source.value and "cat (1.00)" in text._source.value
+    head._value.value = 1  # head 1 looks at the first token
+    assert props["z"]()[2][0] == 1.0 and props["markY"]() == 0
+    layer._value.value = 99  # clamped
+    assert "Layer 1" in text._source.value
+    token._value.value = -5
+    assert props["markX"]() == 0
+    rows = table.reactive_props()["data"]()
+    assert rows["columns"] == ["rank", "token", "position", "weight"]
+    assert rows["rows"] == [[1, "The", 0, 1.0]]
+
+
+@pytest.mark.unit
+def test_attention_map_handles_many_tokens_and_hostile_labels():
+    t = 70
+    raw = bytes(255 if j == i else 0 for i in range(t) for j in range(t))
+    layers = [{"name": "<script>", "heads": 1, "data": base64.b64encode(raw).decode()}]
+    attn = modelviz.AttentionTrace(["<b>x</b>"] * t, layers)
+    view = modelviz.AttentionMap(attn)  # more than 64 tokens: no row labels, no error
+    assert "row_labels" not in view.children[0].static_props() or not view.children[0]._row_labels
+    assert "<script>" in view.children[4]._source.value  # plain text, the Text component escapes
