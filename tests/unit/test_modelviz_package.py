@@ -253,3 +253,63 @@ def test_patch_view_serves_the_picture_through_the_session_once(mv):
     assert node.reactive_props()["picture"]() == ""
     with pytest.raises(ValueError):
         mv.PatchView(b"not a picture at all")  # a fixed one is refused up front
+
+
+def vit_attention(grid=(2, 2)):
+    """CLS + 4 patches. Layer 0: head 0 looks at patch 0, head 1 at itself. One layer."""
+    import base64
+
+    from indah.modelviz import AttentionTrace
+
+    n = grid[0] * grid[1] + 1
+
+    def head(rule):
+        rows = []
+        for i in range(n):
+            row = [0] * n
+            row[rule(i)] = 255
+            rows.append(row)
+        return rows
+
+    raw = bytes(v for rule in (lambda i: 1, lambda i: i) for r in head(rule) for v in r)
+    layers = [{"name": "layer 0", "heads": 2, "data": base64.b64encode(raw).decode()}]
+    return AttentionTrace(["CLS"] + [f"p{i}" for i in range(n - 1)], layers)
+
+
+def test_patch_attention_shades_the_patches_by_the_selected_tokens_attention(mv):
+    from indah import Session
+    from indah.session import walk
+
+    mv.register()
+    attn = vit_attention()
+    view = mv.PatchAttention(png_bytes(), attn, grid=(2, 2))
+    pv, layer, head, text = view.children
+    session = Session(view)
+    node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.PATCH_VIEW_TYPE)
+    weights = node.reactive_props()["weights"]
+    assert weights() == [0.0, 1.0, 0.0, 0.0, 0.0]  # head 0: every token looks at patch 0
+    assert "Layer 0, head 0: The class token looks most at p0 100%" in text._source.value
+    head._value.set(1)  # head 1 looks at itself: the class token attends to itself
+    assert weights() == [1.0, 0.0, 0.0, 0.0, 0.0]
+    node._handlers["select"]({"index": 3})  # patch 2 (row 1, column 0)
+    assert weights() == [0.0, 0.0, 0.0, 1.0, 0.0]
+    assert "Patch 2 (row 1, column 0)" in text._source.value
+    layer._value.set(99)  # clamped, not an error
+    assert weights()[3] == 1.0
+    with pytest.raises(ValueError, match="needs 5"):
+        mv.PatchAttention(png_bytes(), vit_attention((3, 3)), grid=(2, 2))
+
+
+def test_patch_view_weights_that_are_not_one_number_per_token_show_nothing(mv):
+    from indah import Session
+    from indah.reactive import Signal
+    from indah.session import walk
+
+    mv.register()
+    for bad in ([0.5] * 3, "x", [float("nan")] * 5, [0.1, "a", 0.1, 0.1, 0.1]):
+        session = Session(mv.PatchView(png_bytes(), grid=(2, 2), weights=Signal(bad)))
+        node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.PATCH_VIEW_TYPE)
+        assert node.reactive_props()["weights"]() == []
+    session = Session(mv.PatchView(png_bytes(), grid=(2, 2), weights=[2, -1, 0.5, 0, 1]))
+    node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.PATCH_VIEW_TYPE)
+    assert node.reactive_props()["weights"]() == [1.0, 0.0, 0.5, 0.0, 1.0]  # clamped to 0..1

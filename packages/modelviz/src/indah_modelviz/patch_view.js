@@ -64,6 +64,7 @@ export default class PatchView extends HTMLElement {
     this._url = "";
     this._image = null;
     this._colors = [];          // one "#rrggbb" per patch, sampled from the picture
+    this._weights = [];         // attention of the selected token, one 0..1 per token (optional)
     this._selected = null;      // a token index; 0 is the class token
     this._elapsed = Infinity;   // ms of the animation played; Infinity: every token is in the strip
     this._playing = false;
@@ -97,6 +98,10 @@ export default class PatchView extends HTMLElement {
   }
   set patch_px(value) { if (Number.isInteger(value)) { this._patchPx = value; this._draw(); } }
   set dim(value) { if (Number.isInteger(value)) { this._dim = value; this._draw(); } }
+  set weights(value) {
+    this._weights = Array.isArray(value) ? value.map((v) => (typeof v === "number" && v > 0 ? Math.min(1, v) : 0)) : [];
+    this._draw();
+  }
   set summary(value) { this._canvas.setAttribute("aria-label", String(value)); }
   set picture(value) {
     if (typeof value !== "string" || !URL_OK.test(value) || value === this._url) return;
@@ -306,6 +311,32 @@ export default class PatchView extends HTMLElement {
     for (let r = 0; r <= rows; r++) { ctx.moveTo(pic.x, pic.y + r * pic.cell + 0.5); ctx.lineTo(pic.x + pic.w, pic.y + r * pic.cell + 0.5); }
     ctx.stroke();
     ctx.globalAlpha = 1;
+
+    // attention of the selected token over the patches: colour and a percentage
+    const w = this._weights;
+    if (w.length === this._count()) {
+      const peak = Math.max(...w, 1e-9);
+      ctx.textAlign = "center";
+      ctx.font = `700 ${Math.min(11, pic.cell - 8)}px ${mono}`;
+      for (let p = 0; p < rows * cols; p++) {
+        const v = w[p + 1];
+        if (v <= 0) continue;
+        const at = g.patch(p);
+        ctx.fillStyle = primary;
+        ctx.globalAlpha = 0.15 + 0.7 * (v / peak);
+        ctx.fillRect(at.x, at.y, pic.cell, pic.cell);
+        ctx.globalAlpha = 1;
+        if (pic.cell >= 18 && v >= 0.01) {
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
+          const label = `${Math.round(v * 100)}%`;
+          ctx.strokeText(label, at.x + pic.cell / 2, at.y + pic.cell / 2 + 3);
+          ctx.fillStyle = "#fff";
+          ctx.fillText(label, at.x + pic.cell / 2, at.y + pic.cell / 2 + 3);
+        }
+      }
+      ctx.textAlign = "left";
+    }
 
     // titles and the caption between the two
     ctx.textAlign = "left";

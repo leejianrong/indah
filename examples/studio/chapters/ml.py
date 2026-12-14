@@ -14,6 +14,7 @@ from ..model_samples import (
     TRACE_CNN,
     TRACE_MLP,
     TRANSFORMER_BLOCK,
+    sample_patch_attention,
     sample_picture,
     synthetic_info,
     synthetic_record,
@@ -250,6 +251,38 @@ def patches_check(pw) -> None:
     page.wait_for_function("() => document.querySelector('indah-x-patch-view')._landed() === 65")
 
 
+def patch_attention(ctx: indah.Context) -> indah.Component:
+    package = _modelviz_package()
+    if package is None:
+        return indah.Text("This page needs the separate package: pip install indah-modelviz")
+    return package.PatchAttention(
+        sample_picture(),
+        modelviz.AttentionTrace.from_json(sample_patch_attention()),
+        grid=(8, 8),
+        patch_px=14,
+        dim=192,
+        head=1,
+    )
+
+
+def patch_attention_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    host = page.locator("indah-x-patch-view")
+    expect(host.locator("canvas")).to_be_visible()
+    page.wait_for_function(
+        "() => { const e = document.querySelector('indah-x-patch-view');"
+        " return e._colors.length === 64 && e._weights.length === 65; }"
+    )
+    expect(page.get_by_text("The class token looks most at")).to_be_visible()
+    pic = page.evaluate("document.querySelector('indah-x-patch-view')._geo.picture")
+    host.locator("canvas").click(
+        position={"x": pic["x"] + 5.5 * pic["cell"], "y": pic["y"] + 2.5 * pic["cell"]}
+    )
+    expect(page.get_by_text("Patch 21 (row 2, column 5) looks most at")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -394,6 +427,24 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(56,),
             check=patches_check,
+            local_only=(
+                "it needs the separate indah-modelviz package (a browser module), which the "
+                "docs' browser runtime does not install"
+            ),
+        ),
+        Page(
+            slug="patch-attention",
+            title="Where a patch looks",
+            summary=(
+                "Attention from one token over the picture's patches: click any patch (or the "
+                "class token) to see where it looks, with each patch's share printed in it. "
+                "Four heads with a habit each: nearby patches, the sun, the hill, and the "
+                "class token."
+            ),
+            build=patch_attention,
+            docs="models.md",
+            adr=(56,),
+            check=patch_attention_check,
             local_only=(
                 "it needs the separate indah-modelviz package (a browser module), which the "
                 "docs' browser runtime does not install"

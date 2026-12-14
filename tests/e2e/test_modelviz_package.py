@@ -494,3 +494,69 @@ def test_patch_view_refuses_a_hostile_picture_link(mv):
                 browser.close()
     finally:
         handle.stop()
+
+
+def test_patch_attention_overlay_follows_the_selected_token_and_head(mv):
+    import base64
+
+    import indah
+    from indah import Session
+    from indah.launch import launch
+    from indah.modelviz import AttentionTrace
+
+    mv.register()
+    n = 5  # a 2 x 2 grid and the class token
+
+    def head(rule):
+        return b"".join(bytes(255 if j == rule(i) else 0 for j in range(n)) for i in range(n))
+
+    raw = head(lambda i: 1) + head(lambda i: 4)  # head 0 looks at patch 0, head 1 at patch 3
+    attn = AttentionTrace(
+        ["CLS", "a", "b", "c", "d"],
+        [{"name": "layer 0", "heads": 2, "data": base64.b64encode(raw).decode()}],
+    )
+
+    def build(ctx) -> Session:
+        return Session(mv.PatchAttention(_picture(), attn, grid=(2, 2)))
+
+    handle = launch(indah.create_app(session_factory=build), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 1100, "height": 700})
+                page.goto(handle.url)
+                weights = "() => document.querySelector('indah-x-patch-view')._weights"
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-patch-view')._weights.length === 5"
+                )
+                assert page.evaluate(weights) == [0, 1, 0, 0, 0]  # the class token, head 0
+                expect(page.get_by_text("The class token looks most at a 100%")).to_be_visible()
+                page.get_by_role("slider", name="Head").focus()
+                page.keyboard.press("ArrowRight")
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-patch-view')._weights[4] === 1"
+                )
+                # the overlay is drawn: a patch with weight 1 is tinted, one with 0 is not
+                tinted = page.evaluate(
+                    """() => {
+                      const el = document.querySelector('indah-x-patch-view');
+                      const g = el._geo, dpr = devicePixelRatio, ctx = el._canvas.getContext('2d');
+                      const at = (p) => ctx.getImageData(
+                        (g.patch(p).x + 3) * dpr, (g.patch(p).y + 3) * dpr, 1, 1).data.join(',');
+                      return [at(3), at(0)];
+                    }"""
+                )
+                assert tinted[0] != tinted[1]
+                # choose another query token: patch 0 (token 1) also looks at patch 3 in head 1
+                geo = page.evaluate("document.querySelector('indah-x-patch-view')._geo.picture")
+                page.locator("indah-x-patch-view canvas").click(
+                    position={"x": geo["x"] + 5, "y": geo["y"] + 5}
+                )
+                expect(
+                    page.get_by_text("Patch 0 (row 0, column 0) looks most at d 100%")
+                ).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
