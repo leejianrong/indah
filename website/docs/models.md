@@ -27,6 +27,14 @@ Click a block to see its shapes and parameters. A block folded by `depth` opens 
 
 <indah-live page="models/transformer"></indah-live>
 
+## Follow one input through the network
+
+`modelviz.trace(model, x)` runs one input through the model and keeps, for every layer, a small reduced picture of what it computed (the first item's channels, at most 64 channels and 64 pixels by default, normalised per layer). A `Trace` is plain data: `to_json()` and `Trace.from_json(text)` keep it. `FeatureMaps(trace, selected=sel)` shows the selected layer's channels as one picture, one channel enlarged with a slider, and a table of the layer's numbers (the text version of the picture). Dead channels are those that stay at the layer's minimum, which is what a ReLU leaves.
+
+<indah-live page="models/feature-maps"></indah-live>
+
+In your own app, call `await modelviz.atrace(model, x)` from a handler: it runs the pass off the event loop, one at a time, and raises `TraceBusy` rather than stacking passes on one model or GPU. Decode and size-check a visitor's picture in your own `preprocess`; a visitor's input is untrusted data.
+
 ## Save a diagram
 
 `model_svg(info, depth=3)` returns SVG text. Draw it with an `Svg`, or pass `themed=False` for fixed colours and hand it to a `Download`.

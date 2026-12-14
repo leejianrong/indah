@@ -9,6 +9,7 @@ from ..core import Chapter, Page
 from ..model_samples import (
     CNN,
     SYNTHETIC_LAYERS,
+    TRACE_CNN,
     TRANSFORMER_BLOCK,
     synthetic_info,
     synthetic_record,
@@ -103,6 +104,30 @@ def training_check(pw) -> None:
     expect(page.get_by_text("fc1: activations at step 390")).to_be_visible()
 
 
+def feature_maps(ctx: indah.Context) -> indah.Component:
+    info = modelviz.ModelInfo.from_json(CNN)
+    trace = modelviz.Trace.from_json(TRACE_CNN)
+    selected = indah.Signal("0")
+    return indah.Column(
+        children=[
+            modelviz.ModelView(info, depth=2, height=360, selected=selected),
+            modelviz.FeatureMaps(trace, selected=selected, inline=True),
+        ]
+    )
+
+
+def feature_maps_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.get_by_text("0: feature maps")).to_be_visible()
+    page.wait_for_selector('.graph-stage[data-settled="true"]')
+    x, y = page.evaluate("() => document.querySelector('.graph-stage').__graph.screenOf('3')")
+    page.locator(".graph-canvas").click(position={"x": x, "y": y})
+    expect(page.get_by_text("3: feature maps")).to_be_visible()
+    expect(page.get_by_text("dead channels")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -148,6 +173,19 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(55,),
             check=training_check,
+        ),
+        Page(
+            slug="feature-maps",
+            title="Feature maps of one image",
+            summary=(
+                "A drawn 7 was traced through a small CNN once; `FeatureMaps` shows every channel "
+                "of the selected layer, one enlarged with the slider, and the layer's numbers. "
+                "Click a layer in the architecture."
+            ),
+            build=feature_maps,
+            docs="models.md",
+            adr=(56,),
+            check=feature_maps_check,
         ),
         Page(
             slug="diagram",
