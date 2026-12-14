@@ -43,3 +43,28 @@ def synthetic_record(i: int, every: int = 10) -> dict:
         "bins": 5,
         "layers": layers,
     }
+
+
+def synthetic_info():
+    """A ModelInfo whose five layers are the ones synthetic_record reports on."""
+    from indah.modelviz import ModelInfo
+
+    def leaf(name, kind, params):
+        return {
+            "name": name,
+            "type": kind,
+            "params": params,
+            "trainable": params,
+            "param_shapes": {},
+            "children": [],
+        }
+
+    kids = [
+        leaf("conv1", "Conv2d", 80),
+        leaf("conv2", "Conv2d", 1168),
+        leaf("conv3", "Conv2d", 2320),
+        leaf("fc1", "Linear", 30000),
+        leaf("fc2", "Linear", 1290),
+    ]
+    root = {**leaf("", "Net", sum(k["params"] for k in kids)), "children": kids}
+    return ModelInfo(root)

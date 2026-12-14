@@ -632,3 +632,69 @@ def test_training_view_tolerates_missing_layers_and_hostile_names():
     _, _, grads, g_map, dead, _ = view.children
     assert grads._buffer == [[0, 0.1, None]] and dead._buffer == [[0.0, None]]
     assert g_map._buffer[0][1] is None
+
+
+def hist_stream(n=3):
+    from indah.stream import Stream
+
+    recs = [record(i * 10) for i in range(n)]
+    for i, r in enumerate(recs):
+        r["layers"]["a"].update(hist=[i, 2, 3, 4], min=0.0, max=4.0)
+    return Stream(recs)
+
+
+def chart_rows_of(view):
+    chart = next(c for c in view.children if c.type == "chart")
+    return chart.reactive_props()["data"]()
+
+
+@pytest.mark.unit
+def test_histogram_view_follows_the_selected_layer_and_the_timeline():
+    from indah.reactive import Signal
+
+    stream = hist_stream()
+    pick = Signal("a")
+    view = modelviz.HistogramView(stream, selected=pick, keep_hists=3)
+    text, chart, scrub = view.children
+    assert chart_rows_of(view) == [[0, 2], [1, 2], [2, 3], [3, 4]]  # newest: i=2
+    assert chart.reactive_props()["xCategories"]() == ["0", "1", "2", "3"]
+    scrub._value.value = 2  # two back
+    assert chart_rows_of(view)[0][1] == 0
+    scrub._value.value = 9  # no such record: the oldest shown, not an error
+    assert chart_rows_of(view)[0][1] == 0
+    pick.value = "b"
+    assert "b: activations at step 0" in text._source.value
+    pick.value = "elsewhere"
+    assert chart_rows_of(view) == []
+    stream.append(record(30))
+    scrub._value.value = 0
+    assert "step 30" in text._source.value
+
+
+@pytest.mark.unit
+def test_histogram_view_picks_its_own_layer_and_validates():
+    from indah.stream import Stream
+
+    view = modelviz.HistogramView(hist_stream())
+    assert view.children[0].type == "select"
+    with pytest.raises(ValueError, match="layers="):
+        modelviz.HistogramView(Stream())
+    with pytest.raises(ValueError):
+        modelviz.HistogramView(hist_stream(), keep_hists=501)
+    empty = modelviz.HistogramView(Stream(), layers=["a"])
+    assert chart_rows_of(empty) == []
+
+
+@pytest.mark.unit
+def test_model_view_can_share_its_selection():
+    from indah.reactive import Signal
+
+    sel = Signal(None)
+    view = modelviz.ModelView(deep_info(), selected=sel)
+    assert view.children[0]._selected is sel
+
+
+@pytest.mark.unit
+def test_histogram_bin_labels_stay_unique():
+    assert modelviz._bin_edges(0.0, 4.0, 4) == ["0", "1", "2", "3"]
+    assert modelviz._bin_edges(1.0, 1.0, 3) == ["0: 1", "1: 1", "2: 1"]

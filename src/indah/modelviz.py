@@ -368,17 +368,19 @@ def describe(info: ModelInfo, node_id: str | None) -> tuple[str, dict[str, list[
     return "\n".join(lines), {"columns": ["parameter", "shape"], "rows": rows}
 
 
-def ModelView(info: ModelInfo, *, depth: int = 3, height: int = 480) -> Any:
+def ModelView(info: ModelInfo, *, depth: int = 3, height: int = 480, selected: Any = None) -> Any:
     """The architecture as a ``Graph`` with a detail panel and a text outline.
 
     Select a module to see its shapes and parameters; selecting a block that was collapsed opens
     it (the rest of the graph keeps its place). The outline below is the keyboard and screen
-    reader path. Build it inside a per-session builder if the app serves more than one person.
+    reader path. Pass ``selected`` (a ``Signal[str | None]``) to share the selected module with
+    another view, such as ``HistogramView``. Build it inside a per-session builder if the app
+    serves more than one person.
     """
     from . import components as c
     from .reactive import Signal, batch, computed, effect
 
-    selected: Signal[str | None] = Signal(None)
+    selected = selected if selected is not None else Signal(None)
     expanded: Signal[frozenset[str]] = Signal(frozenset())
 
     def open_selected() -> None:
@@ -775,3 +777,82 @@ def TrainingView(
     return c.Column(
         [loss, lr, grad_lines, maps["grad"], maps["dead"], maps["std"]],
     )
+
+
+def _bin_edges(lo: float, hi: float, bins: int) -> list[str]:
+    step = (hi - lo) / bins if bins else 0.0
+    edges = [f"{lo + step * i:.3g}" for i in range(bins)]
+    # a category axis merges equal labels, which would merge bins: keep every label unique
+    return edges if len(set(edges)) == len(edges) else [f"{i}: {e}" for i, e in enumerate(edges)]
+
+
+def HistogramView(
+    stream: Any,
+    *,
+    selected: Any = None,
+    layers: list[str] | None = None,
+    keep_hists: int = 50,
+) -> Any:
+    """A layer's activation histogram, and a ``Timeline`` to scrub back through sampled steps.
+
+    The layer is ``selected`` (share ``ModelView(..., selected=sel)`` and a click on the
+    architecture picks it) or, with no signal given, a ``Select`` of ``layers``. The timeline
+    spans the last ``keep_hists`` records (at most 500) as "latest", "1 back" and so on, because a
+    ``Timeline`` has a fixed set of points; a slot with no record yet shows the oldest one.
+    """
+    from . import components as c
+    from .reactive import Signal, computed
+
+    keep = _ceiling("keep_hists", keep_hists, 1, PROBE_MAX_HISTS)
+    names = list(layers) if layers is not None else []
+    if not names:
+        first = next((r for r in stream.value if isinstance(r, dict) and r.get("layers")), None)
+        names = list(first["layers"]) if first else []
+    own = selected is None
+    if own and not names:
+        raise ValueError("HistogramView needs layers=[...] when its stream has no record yet")
+    pick: Signal[str | None] = Signal(names[0] if names else None) if own else selected
+    age = Signal(0)
+
+    def current() -> tuple[str | None, Any]:
+        records = [r for r in stream.value if isinstance(r, dict) and "layers" in r][-keep:]
+        if not records:
+            return pick.value, None
+        record = records[max(0, len(records) - 1 - age.value)]
+        return pick.value, record
+
+    def rows() -> list[list[Any]]:
+        layer, record = current()
+        entry = (record or {}).get("layers", {}).get(layer) if layer else None
+        hist = (entry or {}).get("hist") or []
+        if not hist:
+            return []
+        edges = _bin_edges(float(entry.get("min", 0.0)), float(entry.get("max", 1.0)), len(hist))
+        return [[e, h] for e, h in zip(edges, hist, strict=True)]
+
+    def title() -> str:
+        layer, record = current()
+        if not layer:
+            return "Select a layer in the architecture to see its histogram."
+        if record is None:
+            return f"{layer}: no samples yet"
+        return f"{layer}: activations at step {record.get('step')}"
+
+    chart = c.Chart(
+        rows,
+        series=[{"label": "count", "kind": "bars"}],
+        x_scale="category",
+        title="Activation histogram",
+        height=220,
+    )
+    scrub = c.Timeline(
+        age,
+        list(range(keep)),
+        labels=lambda a: "latest" if a == 0 else f"{a} back",
+        label="Sampled step",
+    )
+    children: list[Any] = []
+    if own:
+        children.append(c.Select(pick, options=names, label="Layer"))
+    children += [c.Text(computed(title), variant="label"), chart, scrub]
+    return c.Column(children)

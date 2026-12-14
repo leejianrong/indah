@@ -6,7 +6,13 @@ import indah
 from indah import modelviz
 
 from ..core import Chapter, Page
-from ..model_samples import CNN, SYNTHETIC_LAYERS, TRANSFORMER_BLOCK, synthetic_record
+from ..model_samples import (
+    CNN,
+    SYNTHETIC_LAYERS,
+    TRANSFORMER_BLOCK,
+    synthetic_info,
+    synthetic_record,
+)
 
 
 def architecture(ctx: indah.Context) -> indah.Component:
@@ -61,6 +67,7 @@ def diagram_check(pw) -> None:
 
 def training(ctx: indah.Context) -> indah.Component:
     stream = indah.Stream([synthetic_record(i) for i in range(30)], limit=2000)
+    selected = indah.Signal(None)
 
     def more() -> None:
         n = len(stream.value)
@@ -76,6 +83,9 @@ def training(ctx: indah.Context) -> indah.Component:
                 align="center",
             ),
             modelviz.TrainingView(stream, layers=SYNTHETIC_LAYERS),
+            indah.Text("Click a layer to see its activation histogram, then scrub back in time."),
+            modelviz.ModelView(synthetic_info(), depth=1, height=360, selected=selected),
+            modelviz.HistogramView(stream, selected=selected),
         ]
     )
 
@@ -87,6 +97,10 @@ def training_check(pw) -> None:
     expect(page.get_by_text("30 sampled steps")).to_be_visible()
     page.get_by_role("button", name="Train 10 more sampled steps").click()
     expect(page.get_by_text("40 sampled steps")).to_be_visible()
+    expect(page.get_by_text("Select a layer in the architecture")).to_be_visible()
+    x, y = page.evaluate("() => document.querySelector('.graph-stage').__graph.screenOf('fc1')")
+    page.locator(".graph-canvas").click(position={"x": x, "y": y})  # scrolls it into view first
+    expect(page.get_by_text("fc1: activations at step 390")).to_be_visible()
 
 
 CHAPTER = Chapter(
@@ -127,7 +141,7 @@ CHAPTER = Chapter(
             summary=(
                 "`TrainingView` draws a stream of `TrainingProbe` records: the loss, a few layers' "
                 "gradient norms, and layer-by-step heatmaps of gradient norm, dead channels and "
-                "activation spread. This run is invented (the same every time) so the page needs "
+                "activation spread. Click a layer in the architecture for its histogram. This run is invented (the same every time) so the page needs "
                 "no torch; hold a real probe's records with `ctx.tail(probe.topic)`."
             ),
             build=training,
