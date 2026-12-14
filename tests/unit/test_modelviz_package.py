@@ -96,3 +96,26 @@ def test_layer_stack_select_ignores_what_is_not_a_slab(mv):
     assert chosen.value is None and calls == []
     pick({"index": 1})
     assert chosen.value == 1 and calls == [1]
+
+
+def test_slabs_from_trace_reads_shapes_and_guesses_types(mv):
+    from types import SimpleNamespace
+
+    layers = [
+        {"name": "conv1", "shape": [1, 8, 28, 28]},
+        {"name": "pool1", "shape": [1, 8, 14, 14]},
+        {"name": "3", "shape": [1, 16, 7, 7]},
+        {"name": "block", "shape": [1, 10, 32]},
+        {"name": "fc", "shape": [1, 10]},
+    ]
+    got = mv.slabs_from_trace(SimpleNamespace(layers=layers), kinds={"3": "features"})
+    assert [(s["kind"], s["c"], s["h"], s["w"]) for s in got] == [
+        ("conv", 8, 28, 28),
+        ("pool", 8, 14, 14),
+        ("features", 16, 7, 7),
+        ("features", 32, 10, 1),
+        ("dense", 10, 1, 1),
+    ]
+    assert mv.validate_slabs(got)  # always valid for LayerStack
+    hostile = SimpleNamespace(layers=[{"name": "x" * 500, "shape": [1, 0, 0, 0]}])
+    assert mv.validate_slabs(mv.slabs_from_trace(hostile, kinds={"x" * 80: "<b>"}))
