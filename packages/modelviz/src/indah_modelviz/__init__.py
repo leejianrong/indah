@@ -10,11 +10,20 @@ from collections.abc import Callable
 from importlib import resources
 from typing import Any
 
-__all__ = ["LAYER_STACK_TYPE", "LayerStack", "register", "slabs_from_trace", "validate_slabs"]
+__all__ = [
+    "LAYER_STACK_TYPE",
+    "LayerStack",
+    "TraceStack",
+    "TraceTextures",
+    "register",
+    "slabs_from_trace",
+    "validate_slabs",
+]
 
 LAYER_STACK_TYPE = "layer-stack"
 MAX_SLABS = 256
 MAX_DIM = 100_000
+TEXTURE_MAX = 32  # textured slabs per stack: the session keeps 64 served files
 KINDS = ("input", "conv", "pool", "features", "dense", "norm", "other")
 
 
@@ -93,14 +102,71 @@ def slabs_from_trace(trace: Any, kinds: dict[str, str] | None = None) -> list[di
     return out
 
 
+class TraceTextures:
+    """The textures of a ``LayerStack`` from a ``Trace``: each map layer's chosen channel as a
+    small PNG on the front face of its slab. ``channel`` is an int or a ``Signal`` of one (clamped
+    to each layer's channel count). The first 32 layers with feature maps get a texture, the rest
+    a plain face. The PNGs are made by ``indah.modelviz`` and served through the session, so a
+    visitor only ever fetches an image indah drew."""
+
+    def __init__(self, trace: Any, channel: Any = 0) -> None:
+        self.trace = trace
+        self.channel = channel
+        self._made: dict[int, str] = {}
+        self._for: tuple[int, int] | None = None  # (channel, session) the URLs were made for
+
+    def urls(self, session: Any) -> list[str | None]:
+        """One URL (or ``None``) per layer of the trace, for ``session``."""
+        from indah.modelviz import channel_png
+
+        wanted = int(_read(self.channel))
+        if self._for != (wanted, id(session)):
+            self._made, self._for = {}, (wanted, id(session))  # new channel: serve fresh files
+        out: list[str | None] = []
+        given = 0
+        for i, layer in enumerate(self.trace.layers):
+            tiles = layer.get("tiles")
+            if not tiles or given >= TEXTURE_MAX:
+                out.append(None)
+                continue
+            given += 1
+            pick = max(0, min(wanted, tiles["c"] - 1))
+            key = (i, pick)
+            if key not in self._made:
+                png = channel_png(self.trace, i, pick)
+                self._made[key] = session.serve_file(
+                    png, filename=f"layer-{i}-{pick}.png", media_type="image/png"
+                )
+            out.append(self._made[key])
+        keep = {
+            (i, p) for (i, p) in self._made if p in {k[1] for k in list(self._made)[-TEXTURE_MAX:]}
+        }
+        self._made = {k: v for k, v in self._made.items() if k in keep}
+        return out
+
+    @property
+    def channels(self) -> int:
+        """The most channels any map layer has (the top of a channel picker)."""
+        return max((t["c"] for layer in self.trace.layers if (t := layer.get("tiles"))), default=1)
+
+
 def LayerStack(
-    slabs: Any, *, selected: Any = None, on_select: Callable[[int], Any] | None = None
+    slabs: Any,
+    *,
+    selected: Any = None,
+    on_select: Callable[[int], Any] | None = None,
+    textures: Any = None,
+    reached: Any = None,
 ) -> Any:
     """Layers of a network as a row of slabs: width from resolution, depth from channels.
 
     ``slabs`` is a list of dicts (``name``, ``kind``, ``c``, ``h``, ``w``), or a ``Signal`` of
     one. ``selected`` is a ``Signal`` of the chosen slab's index, written when one is clicked.
-    ``on_select`` is called with that index. ``register()`` must have run."""
+    ``on_select`` is called with that index. ``textures`` puts an image on a slab's front face: a
+    ``TraceTextures``, or a list (or ``Signal``) with one entry per slab, each ``None`` or a URL
+    served by the session. ``reached`` (an int or a ``Signal``) is the last slab that has been
+    reached: later ones are drawn as ghost outlines, for a sweep through the network.
+    ``register()`` must have run."""
     import indah
     from indah.reactive import Signal, computed
 
@@ -124,7 +190,32 @@ def LayerStack(
     props: dict[str, Any] = {"slabs": shown, "summary": computed(summary), "on_select": pick}
     if selected is not None:
         props["selected"] = selected
-    return indah.custom(LAYER_STACK_TYPE, **props)
+    if reached is not None:
+        props["reached"] = reached
+    node = indah.custom(LAYER_STACK_TYPE, **props)
+    if isinstance(textures, TraceTextures):
+        # the session is known only once the node is wired; the prop is read after that
+        props_textures = computed(
+            lambda: textures.urls(node.session) if node.session is not None else []
+        )
+        node._bindings["textures"] = props_textures
+    elif textures is not None:
+        node._bindings["textures"] = textures
+    return node
+
+
+def TraceStack(trace: Any, *, selected: Any = None, channel: int = 0) -> Any:
+    """A ``LayerStack`` of a ``Trace`` with a real feature map on every slab and a slider that
+    picks which channel the faces show. ``selected`` is a ``Signal`` of the chosen slab."""
+    from indah import Column, Slider
+    from indah.reactive import Signal
+
+    chosen = Signal(max(0, int(channel)))
+    textures = TraceTextures(trace, chosen)
+    stack = LayerStack(slabs_from_trace(trace), selected=selected, textures=textures)
+    return Column(
+        [stack, Slider(chosen, min=0, max=max(1, textures.channels) - 1, step=1, label="Channel")]
+    )
 
 
 def _read(value: Any) -> Any:

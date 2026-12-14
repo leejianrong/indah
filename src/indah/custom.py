@@ -258,6 +258,18 @@ class CustomComponent(Component):
         self._reg = registration
         self._bindings = bindings
         self._handlers: dict[str, Callable[[Any], Any]] = {}
+        self._session: Signal[Any] = Signal(None)
+
+    @property
+    def session(self) -> Any:
+        """The session this component is wired to, or ``None`` before wiring. Reading it inside a
+        ``computed`` makes that prop follow the wiring, so a prop built from it (one that serves
+        a file with ``session.serve_file``) is right even if it was first read too early."""
+        return self._session.value
+
+    def bind(self, session: Any) -> None:
+        """Called by the session during wiring."""
+        self._session.set(session)
 
     def static_props(self) -> dict[str, Any]:
         if self._reg.module is not None:

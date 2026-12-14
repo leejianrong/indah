@@ -5,6 +5,7 @@ on any violation: the stylesheet is adopted (no inline style), the module is sam
 the list is built with textContent. A click reaches Python as the ``select`` event.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -98,10 +99,92 @@ def test_layer_stack_renders_selects_and_follows_a_signal(mv):
                     "aria-pressed", "true"
                 )
                 assert shot and shot["height"] > 200
-                page.screenshot(path=__import__("os").environ.get("LAYERSTACK_SHOT", "/dev/null"))
+                if shot_path := os.environ.get("LAYERSTACK_SHOT"):
+                    page.screenshot(path=shot_path)
                 slabs.set([{"name": "fc", "kind": "dense", "c": 10, "h": 1, "w": 1}])
                 expect(page.get_by_role("button", name="fc")).to_be_visible()
                 expect(page.get_by_role("button", name="conv1")).to_have_count(0)
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
+
+
+def test_textures_load_from_the_session_and_unreached_slabs_are_ghosts(mv):
+    import indah
+    from indah import Column, Session, Signal, Text
+    from indah.launch import launch
+
+    sys.path.insert(0, str(PKG.parent.parent / "tests" / "unit"))
+    root = str(PKG.parent.parent / "examples")
+    sys.path.insert(0, root)
+    try:
+        from studio.model_samples import TRACE_CNN  # a real CNN trace: its maps are not flat
+    except ImportError:
+        pytest.skip("examples/ is not in this tree")
+    from indah.modelviz import Trace
+
+    mv.register()
+    trace = Trace.from_json(TRACE_CNN)
+    reached = Signal(None)
+
+    def build(ctx) -> Session:
+        stack = mv.LayerStack(
+            mv.slabs_from_trace(trace),
+            textures=mv.TraceTextures(trace, 0),
+            reached=reached,
+        )
+        return Session(Column(children=[stack, Text("ready")]))
+
+    handle = launch(indah.create_app(session_factory=build), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.goto(handle.url)
+                expect(page.get_by_text("ready")).to_be_visible()
+                loaded = (
+                    "() => { const el = document.querySelector('indah-x-layer-stack');"
+                    " const imgs = [...el._images.values()];"
+                    " return imgs.length > 0 && imgs.every((i) => i.complete && i.naturalWidth); }"
+                )
+                page.wait_for_function(loaded)
+                urls = page.evaluate(
+                    "[...document.querySelector('indah-x-layer-stack')._images.keys()]"
+                )
+                assert urls and all(u.startswith("api/file/") for u in urls)
+                # a front face now carries the feature map, not the flat type colour
+                face = page.evaluate(
+                    """() => {
+                      const el = document.querySelector('indah-x-layer-stack');
+                      const b = el._boxes[0], top = el._top(b), dpr = devicePixelRatio;
+                      const ctx = el._canvas.getContext('2d');
+                      const d = ctx.getImageData((b.x + el._shift + 2) * dpr, (top + 2) * dpr,
+                        Math.max(1, (b.width - 4) * dpr), Math.max(1, (b.height - 4) * dpr)).data;
+                      const seen = new Set();
+                      for (let i = 0; i < d.length; i += 4) {
+                        seen.add(d[i] * 65536 + d[i + 1] * 256 + d[i + 2]);
+                      }
+                      return seen.size;
+                    }"""
+                )
+                assert face > 3, face  # a picture has many colours; a flat face has one
+                # a malformed texture URL is ignored, never loaded
+                page.evaluate(
+                    "document.querySelector('indah-x-layer-stack').textures = "
+                    "['https://example.invalid/x.png', 'javascript:alert(1)', 'data:image/png,A']"
+                )
+                assert page.evaluate(
+                    "[...document.querySelector('indah-x-layer-stack')._images.keys()]"
+                    ".every((u) => u.startsWith('api/file/'))"
+                )
+                reached.set(0)
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-layer-stack')._reached === 0"
+                )
+                if shot_path := os.environ.get("LAYERSTACK_SHOT_TEXTURES"):
+                    page.screenshot(path=shot_path)
             finally:
                 browser.close()
     finally:

@@ -1395,3 +1395,17 @@ def test_attention_auto_adapter_looks_at_the_preprocessed_input(attn_env):
         AttnModel(layers=1, heads=1, t=2), "a sentence", preprocess=lambda s: {"input_ids": s}
     )
     assert len(got.layers) == 1  # hf, because preprocess made a dict (not mha for the str)
+
+
+@pytest.mark.unit
+def test_feature_maps_is_bound_to_its_session_and_serves_a_file():
+    """A Session binds every component that asks to be bound, so the mosaic gets a served URL
+    (it was empty because only four component classes were bound)."""
+    from indah import Session
+    from indah.session import walk
+
+    view = modelviz.FeatureMaps(maps_trace())
+    session = Session(view)
+    image = next(n for n in walk(session.root) if type(n).__name__ == "_Mosaic")
+    url = image.reactive_props()["src"]()
+    assert url.startswith("api/file/")
