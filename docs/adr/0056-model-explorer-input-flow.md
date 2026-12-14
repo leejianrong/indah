@@ -234,3 +234,12 @@ before P1 grows the source (721,149 of 725,000 after IND-293).
    move the numbers after P1.
 5. **A small pixel-grid input component** (draw a digit, the prototype's input) in core in P1, or only `Upload`
    and `TextInput` first? Recommend `Upload` and `TextInput` in P1, and the grid as a P1 stretch card if wanted.
+
+## Amendment 2026-12-15 (IND-319): size and Hugging Face tracing
+
+- **Size.** The fx dataflow (ADR-0055 amendment of the same date) adds Python only, to `indah.modelviz`.
+  No shell, wheel-module or dependency change.
+- **Hugging Face.** The encoder-block view (IND-322) is driven by the fx dataflow, which plain
+  `symbolic_trace` rarely produces for Hugging Face models. The decision: the encoder block takes a
+  `ModelInfo` with a flow when there is one, and otherwise a user-declared block description (the fallback
+  this ADR already names). indah calls no Hugging Face tracer.

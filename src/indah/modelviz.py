@@ -30,6 +30,9 @@ MAX_NAME_CHARS = 200
 MAX_JSON_BYTES = 2_000_000
 MAX_SHAPES = 64  # shapes listed per module, and parameters listed per module
 MAX_DIMS = 16
+MAX_FLOW_NODES = 5_000
+MAX_FLOW_EDGES = 20_000
+FLOW_OPS = ("placeholder", "get_attr", "call_function", "call_method", "call_module", "output")
 FORMAT = "indah.modelinfo"
 VERSION = 1
 
@@ -111,12 +114,45 @@ def _validate(root: Any) -> int:
     return count
 
 
-class ModelInfo:
-    """A validated tree of modules. ``root`` is the plain dict tree; do not mutate it."""
+def _check_flow(flow: Any) -> None:
+    """The dataflow: ``{"nodes": [{"op", "name", "target"}], "edges": [[from, to], ...]}``."""
+    if not isinstance(flow, dict) or set(flow) != {"nodes", "edges"}:
+        raise _bad("flow", "must be an object with nodes and edges")
+    nodes, edges = flow["nodes"], flow["edges"]
+    if not isinstance(nodes, list) or len(nodes) > MAX_FLOW_NODES:
+        raise _bad("flow.nodes", f"must be a list of at most {MAX_FLOW_NODES}")
+    if not isinstance(edges, list) or len(edges) > MAX_FLOW_EDGES:
+        raise _bad("flow.edges", f"must be a list of at most {MAX_FLOW_EDGES}")
+    for i, node in enumerate(nodes):
+        if not isinstance(node, dict) or set(node) != {"op", "name", "target"}:
+            raise _bad(f"flow.nodes[{i}]", "must be {op, name, target}")
+        if node["op"] not in FLOW_OPS:
+            raise _bad(f"flow.nodes[{i}].op", f"must be one of {FLOW_OPS}")
+        _text(node["name"], f"flow.nodes[{i}].name")
+        _text(node["target"], f"flow.nodes[{i}].target")
+    for i, edge in enumerate(edges):
+        ok = isinstance(edge, list) and len(edge) == 2
+        if not ok or any(type(v) is not int or not 0 <= v < len(nodes) for v in edge):
+            raise _bad(f"flow.edges[{i}]", "must be two node indexes")
 
-    def __init__(self, root: dict[str, Any]) -> None:
+
+class ModelInfo:
+    """A validated tree of modules. ``root`` is the plain dict tree; do not mutate it.
+
+    ``flow`` is the optional dataflow (``inspect_model(..., graph="fx")``): the operations the
+    model performs and which result feeds which, so a skip connection is an edge that jumps over
+    layers. When it could not be built, ``flow_note`` says why and the tree is all there is."""
+
+    def __init__(
+        self, root: dict[str, Any], flow: dict[str, Any] | None = None, flow_note: str = ""
+    ) -> None:
         self.count = _validate(root)
+        if flow is not None:
+            _check_flow(flow)
+        _text(flow_note, "flow_note")
         self.root = root
+        self.flow = flow
+        self.flow_note = flow_note
 
     def walk(self) -> Iterator[dict[str, Any]]:
         """Every module, parents before children, in declaration order."""
@@ -127,9 +163,12 @@ class ModelInfo:
             stack.extend(reversed(node["children"]))
 
     def to_json(self) -> str:
-        text = json.dumps(
-            {"format": FORMAT, "version": VERSION, "root": self.root}, separators=(",", ":")
-        )
+        doc: dict[str, Any] = {"format": FORMAT, "version": VERSION, "root": self.root}
+        if self.flow is not None:
+            doc["flow"] = self.flow
+        if self.flow_note:
+            doc["flow_note"] = self.flow_note
+        text = json.dumps(doc, separators=(",", ":"))
         if len(text.encode()) > MAX_JSON_BYTES:
             raise ValueError(f"model info is larger than {MAX_JSON_BYTES} bytes")
         return text
@@ -147,9 +186,9 @@ class ModelInfo:
             raise ValueError(f"model info: not an {FORMAT} document")
         if data.get("version") != VERSION:
             raise ValueError(f"model info: unsupported version {data.get('version')!r}")
-        if set(data) != {"format", "version", "root"}:
+        if set(data) - {"format", "version", "root", "flow", "flow_note"} or "root" not in data:
             raise ValueError("model info: unknown top-level keys")
-        return cls(data["root"])
+        return cls(data["root"], data.get("flow"), data.get("flow_note", ""))
 
 
 def _shapes(value: Any) -> list[list[int]]:
@@ -199,18 +238,59 @@ def _node(module: Any, path: str) -> dict[str, Any]:
     }
 
 
-def inspect_model(model: Any, example_input: Any = None) -> ModelInfo:
-    """Describe a live model, duck-typed; torch is imported only if ``example_input`` is given.
+def inspect_model(model: Any, example_input: Any = None, *, graph: str = "modules") -> ModelInfo:
+    """Describe a live model, duck-typed; torch is imported only if it is needed.
 
     The model must be a module object from your own code; never load one from a file a visitor
     sent (``torch.load`` runs arbitrary code). With ``example_input`` one forward pass runs under
     ``no_grad`` in eval mode and records each module's input and output shapes and the order in
     which modules were first called. Hooks are removed and the training flags restored afterwards.
+
+    ``graph="fx"`` also builds the dataflow with ``torch.fx.symbolic_trace``, so a skip connection
+    shows as an edge that jumps over layers. Symbolic tracing runs your model's own ``forward`` on
+    placeholders (no data, no weights read). Models it cannot trace (data-dependent control flow,
+    most Hugging Face models without their own tracer) keep the plain tree, and ``flow_note`` says
+    why.
     """
+    if graph not in ("modules", "fx"):
+        raise ValueError("graph must be 'modules' or 'fx'")
     root = _read(model)
     if example_input is not None:
         _trace_shapes(model, root, example_input)
-    return ModelInfo(root)
+    flow, note = _fx_flow(model) if graph == "fx" else (None, "")
+    return ModelInfo(root, flow, note)
+
+
+def _fx_flow(model: Any) -> tuple[dict[str, Any] | None, str]:
+    """``(flow, "")`` from torch.fx, or ``(None, why)`` when the model cannot be traced."""
+    try:
+        import torch.fx as fx  # the user's own dependency; indah never installs it
+    except ImportError:
+        return None, "torch.fx is not available, so only the module tree is shown"
+    try:
+        gm = fx.symbolic_trace(model)
+        nodes = list(gm.graph.nodes)
+        if len(nodes) > MAX_FLOW_NODES:
+            return None, f"the model has more than {MAX_FLOW_NODES} operations; showing the tree"
+        index = {id(n): i for i, n in enumerate(nodes)}
+        flow_nodes = [
+            {
+                "op": str(n.op),
+                "name": str(n.name)[:MAX_NAME_CHARS],
+                "target": str(getattr(n.target, "__name__", n.target))[:MAX_NAME_CHARS],
+            }
+            for n in nodes
+        ]
+        edges = [[index[id(a)], i] for i, n in enumerate(nodes) for a in n.all_input_nodes]
+    except Exception as e:  # tracing runs the user's forward: any error means "cannot trace"
+        why = str(e).strip().splitlines()[0][:160] if str(e).strip() else ""
+        return (
+            None,
+            f"torch.fx could not trace this model ({type(e).__name__}: {why}); showing the tree",
+        )
+    if len(edges) > MAX_FLOW_EDGES:
+        return None, f"the model has more than {MAX_FLOW_EDGES} connections; showing the tree"
+    return {"nodes": flow_nodes, "edges": edges}, ""
 
 
 def _trace_shapes(model: Any, root: dict[str, Any], example_input: Any) -> None:
@@ -281,7 +361,10 @@ def _visible(info: ModelInfo, depth: int, expanded: frozenset[str]) -> dict[str,
 
 
 def model_graph(
-    info: ModelInfo, depth: int = 3, expanded: frozenset[str] | set[str] = frozenset()
+    info: ModelInfo,
+    depth: int = 3,
+    expanded: frozenset[str] | set[str] = frozenset(),
+    flow: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(nodes, edges)`` for a ``Graph(layout="layered", directed=True)``.
 
@@ -290,6 +373,12 @@ def model_graph(
     show their children. A node's radius follows its parameter count, ``group`` is its class,
     and a frozen module has a dashed outline. When ``info`` has shapes, dashed edges join the
     modules in the order they were first called, labelled with the shape that flows along.
+
+    With ``flow=True`` and a dataflow in ``info`` (``inspect_model(..., graph="fx")``), the edges
+    are the real data connections instead: modules (collapsed as above), the operations between
+    them (``add``, ``flatten``...) and the input and output, so a skip connection is an edge that
+    jumps over layers (drawn thicker and in colour when it spans more than three operations).
+    Without a dataflow this is the plain tree.
     """
     shown = _visible(info, depth, frozenset(expanded))
     nodes: list[dict[str, Any]] = []
@@ -306,7 +395,9 @@ def model_graph(
     for node_id, node in shown.items():
         held = sum(1 for _ in _subtree(node)) - 1
         folded = bool(node["children"]) and not any(_id(c) in shown for c in node["children"])
-        leaf_name = node["name"].rsplit(".", 1)[-1]
+        leaf_name = (
+            node["name"] if flow and info.flow is not None else node["name"].rsplit(".", 1)[-1]
+        )
         text = f"{leaf_name}: {node['type']}" if leaf_name else node["type"]
         if folded:
             text += f" ({held} inside)"
@@ -324,6 +415,8 @@ def model_graph(
         for child in node["children"]:
             if _id(child) in shown:
                 edges.append({"source": node_id, "target": _id(child), "id": f"c:{_id(child)}"})
+    if flow and info.flow is not None:
+        return _flow_graph(info.flow, {n["id"]: n for n in nodes}, rep)
     order = sorted(
         (n for n in info.walk() if "call" in n and not n["children"]), key=lambda n: n["call"]
     )
@@ -345,6 +438,46 @@ def model_graph(
                     edge["label"] = _dims(last["out_shapes"])
                 edges.append(edge)
         last = node
+    return nodes, edges
+
+
+FLOW_SKIP_SPAN = 3
+
+
+def _flow_graph(
+    flow: dict[str, Any], specs: dict[str, dict[str, Any]], rep: dict[str, str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The dataflow projected onto the modules that are shown (see ``model_graph``)."""
+    ids: list[str | None] = []
+    extra: dict[str, dict[str, Any]] = {}
+    for i, n in enumerate(flow["nodes"]):
+        if n["op"] == "call_module":
+            ids.append(rep.get(n["target"]))
+        elif n["op"] == "get_attr":
+            ids.append(None)  # a parameter or buffer read: not a connection between layers
+        elif n["op"] in ("placeholder", "output"):
+            node_id = f"flow:{n['op']}:{i}"
+            extra[node_id] = {"id": node_id, "label": n["name"], "group": n["op"], "size": 4}
+            ids.append(node_id)
+        else:
+            node_id = f"flow:{i}"
+            extra[node_id] = {"id": node_id, "label": n["target"], "group": "op", "size": 3.5}
+            ids.append(node_id)
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    used: list[str] = []
+    for a, b in flow["edges"]:
+        src, dst = ids[a], ids[b]
+        if src is None or dst is None or src == dst or (src, dst) in seen:
+            continue
+        seen.add((src, dst))
+        edge: dict[str, Any] = {"source": src, "target": dst, "id": f"d:{src}>{dst}"}
+        if b - a > FLOW_SKIP_SPAN:
+            edge.update(color="#be185d", width=2.5, opacity=0.9)
+        edges.append(edge)
+        used += [src, dst]
+    keep = dict.fromkeys(used)
+    nodes = [specs[i] if i in specs else extra[i] for i in keep]
     return nodes, edges
 
 
@@ -373,14 +506,23 @@ def describe(info: ModelInfo, node_id: str | None) -> tuple[str, dict[str, list[
     return "\n".join(lines), {"columns": ["parameter", "shape"], "rows": rows}
 
 
-def ModelView(info: ModelInfo, *, depth: int = 3, height: int = 480, selected: Any = None) -> Any:
+def ModelView(
+    info: ModelInfo,
+    *,
+    depth: int = 3,
+    height: int = 480,
+    selected: Any = None,
+    flow: bool = False,
+) -> Any:
     """The architecture as a ``Graph`` with a detail panel and a text outline.
 
     Select a module to see its shapes and parameters; selecting a block that was collapsed opens
     it (the rest of the graph keeps its place). The outline below is the keyboard and screen
     reader path. Pass ``selected`` (a ``Signal[str | None]``) to share the selected module with
     another view, such as ``HistogramView``. Build it inside a per-session builder if the app
-    serves more than one person.
+    serves more than one person. ``flow=True`` draws the dataflow (``inspect_model(...,
+    graph="fx")``) instead of the module tree; if it could not be built, the tree is shown and
+    the first line of the detail panel says why.
     """
     from . import components as c
     from .reactive import Signal, batch, computed, effect
@@ -394,7 +536,8 @@ def ModelView(info: ModelInfo, *, depth: int = 3, height: int = 480, selected: A
             batch(lambda: expanded.set(expanded.peek() | {sel}))
 
     effect(open_selected)
-    graph_data = computed(lambda: model_graph(info, depth, expanded.value))
+    graph_data = computed(lambda: model_graph(info, depth, expanded.value, flow))
+    note = f"{info.flow_note}\n" if flow and info.flow is None and info.flow_note else ""
     detail = computed(lambda: describe(info, selected.value))
     graph = c.Graph(
         lambda: graph_data.value[0],
@@ -409,7 +552,7 @@ def ModelView(info: ModelInfo, *, depth: int = 3, height: int = 480, selected: A
     return c.Column(
         [
             graph,
-            c.Text(lambda: detail.value[0], variant="mono"),
+            c.Text(lambda: note + detail.value[0], variant="mono"),
             c.DataFrame(lambda: detail.value[1], label="Parameters"),
             c.Expander([c.JsonTree(info.root, expanded=2)], label="Outline"),
         ]

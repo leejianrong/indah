@@ -110,6 +110,19 @@ A picture or a prompt a visitor sends is untrusted data, and a forward pass is w
 - **Limit the work.** `atrace` runs one pass at a time and answers `TraceBusy` otherwise. A hosted app with many users should add its own limits and a queue in front of a shared model, and does not get a shared GPU from indah.
 - **A trace is cached per session** (it is a value in your own `Signal`); a `Topic` or a module-level variable is shared by everyone.
 
+### Skip connections and the real dataflow
+
+The module tree shows how a model is nested, not what feeds what. `inspect_model(model, graph="fx")` also runs `torch.fx.symbolic_trace` (on your own model: it runs your `forward` on placeholders, with no data) and keeps the dataflow, and `ModelView(info, flow=True)` draws it: the layers, the operations between them (`add`, `relu`, `flatten`) and the input and output. A skip connection is the thick pink line that jumps over a block.
+
+```python
+info = inspect_model(model, example_input=x, graph="fx")
+view = ModelView(info, flow=True, depth=2)
+```
+
+Some models cannot be traced this way (data-dependent control flow, and most Hugging Face models, which need their own tracer). Then the module tree is shown and the first line of the detail panel says why; nothing fails.
+
+<indah-live page="models/dataflow"></indah-live>
+
 ## Save a diagram
 
 `model_svg(info, depth=3)` returns SVG text. Draw it with an `Svg`, or pass `themed=False` for fixed colours and hand it to a `Download`.

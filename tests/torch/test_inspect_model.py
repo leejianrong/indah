@@ -74,3 +74,36 @@ def test_no_grad_is_used_and_hooks_removed_after_error():
         inspect_model(model, example_input=torch.zeros(2, 3, 8, 8))  # wrong size for the Linear
     assert all(not m._forward_hooks for m in model.modules())
     assert all(p.grad is None for p in model.parameters())
+
+
+def test_fx_dataflow_shows_the_residual_skip_and_falls_back_when_untraceable():
+    from indah.modelviz import inspect_model, model_graph
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv1 = nn.Conv2d(4, 4, 3, padding=1)
+            self.conv2 = nn.Conv2d(4, 4, 3, padding=1)
+            self.act = nn.ReLU()
+
+        def forward(self, x):
+            y = self.conv2(self.act(self.conv1(x)))
+            return self.act(y + x)  # the skip connection
+
+    info = inspect_model(Block(), graph="fx")
+    assert info.flow is not None and info.flow_note == ""
+    ops = [(n["op"], n["target"]) for n in info.flow["nodes"]]
+    add = next(i for i, (op, t) in enumerate(ops) if op == "call_function" and t == "add")
+    inputs = [a for a, b in info.flow["edges"] if b == add]
+    assert len(inputs) == 2 and ops[min(inputs)][0] == "placeholder"  # input feeds the add
+    nodes, edges = model_graph(info, depth=3, flow=True)
+    assert any(e.get("color") for e in edges) and "conv1" in [n["id"] for n in nodes]
+
+    class Branchy(nn.Module):
+        def forward(self, x):
+            if x.sum() > 0:  # data-dependent control flow: fx cannot trace it
+                return x
+            return -x
+
+    plain = inspect_model(Branchy(), graph="fx")
+    assert plain.flow is None and "could not trace" in plain.flow_note
