@@ -33,6 +33,12 @@ Click a block to see its shapes and parameters. A block folded by `depth` opens 
 
 <indah-live page="models/feature-maps"></indah-live>
 
+### A fully connected network
+
+For an MLP, `MLPView(trace)` draws the neurons in columns, coloured by their activation for the traced input, with each neuron's strongest incoming connections (width and opacity are `|weight x input|`; teal pushes up, magenta pushes down). A layer wider than 64 neurons lists the most active ones and says how many more exist. A slider steps through the layers, and a heatmap shows the weights into the chosen layer. `trace` keeps a sampled weight matrix for every `nn.Linear` for this.
+
+<indah-live page="models/mlp"></indah-live>
+
 In your own app, call `await modelviz.atrace(model, x)` from a handler: it runs the pass off the event loop, one at a time, and raises `TraceBusy` rather than stacking passes on one model or GPU. Decode and size-check a visitor's picture in your own `preprocess`; a visitor's input is untrusted data.
 
 ## Save a diagram

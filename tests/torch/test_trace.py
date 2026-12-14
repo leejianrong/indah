@@ -73,3 +73,23 @@ def test_nan_activations_do_not_break_the_trace():
     x = torch.tensor([[float("nan"), 1.0]])
     t = trace(model, x)
     assert t.layers[0]["mean"] == 0.0 and Trace.from_json(t.to_json())
+
+
+def test_linear_layers_keep_sampled_weights_and_mlp_view_builds():
+    from indah.modelviz import MLPView, mlp_graph
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Flatten(), nn.Linear(784, 100), nn.ReLU(), nn.Linear(100, 10))
+    t = trace(model, torch.rand(1, 1, 28, 28))
+    fc1 = next(layer for layer in t.layers if layer["name"] == "1")
+    assert (
+        len(fc1["weights"]) == 64 and len(fc1["weights"][0]) == 64
+    )  # 100 x 784 sampled to 64 x 64
+    assert len(fc1["values"]) == 64
+    nodes, edges, stages = mlp_graph(t)
+    assert [s["size"] for s in stages] == [784, 100, 10]
+    assert any(n["label"] == "+ 720 more" for n in nodes) and edges
+    MLPView(t)
+    from indah.modelviz import Trace
+
+    assert Trace.from_json(t.to_json()).layers == t.layers

@@ -722,7 +722,7 @@ def trace_env(monkeypatch):
     transfers = []
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(no_grad=contextlib.nullcontext))
 
-    def reduce(torch, out, max_channels, max_side, max_values):
+    def reduce(torch, out, max_channels, max_side, max_values, weight=None):
         if len(out.shape) == 4:
             return "map", (2, 2, 2), "device-map"
         return "vector", (3,), "device-vec"
@@ -1030,3 +1030,91 @@ def test_feature_maps_inline_needs_no_session():
     view = modelviz.FeatureMaps(maps_trace(), inline=True)
     src = view.children[1].children[0].reactive_props()["src"]()
     assert src.startswith("data:image/png;base64,") and len(src) > 40
+
+
+def mlp_trace():
+    """input(4) -> fc1(3) -> relu(3) -> fc2(2); weights are the sampled matrices."""
+
+    def vec(name, values, weights=None):
+        layer = {
+            "name": name, "kind": "vector", "shape": [1, len(values)], "min": -1.0, "max": 2.0,
+            "mean": 0.0, "std": 1.0, "tiles": None, "values": values,
+        }  # fmt: skip
+        if weights is not None:
+            layer["weights"] = weights
+        return layer
+
+    flat = vec("flatten", [1.0, 0.0, 2.0, 0.5])
+    fc1 = vec("fc1", [-1.0, 0.5, 2.0], [[0.1, 0.2, 0.3, 0.4], [1, 0, -1, 0], [0.5, 0.5, 0.5, 0.5]])
+    relu = vec("relu", [0.0, 0.5, 2.0])
+    fc2 = vec("fc2", [1.0, -1.0], [[1, 0, 2], [0, -1, 0.5]])
+    return modelviz.Trace([1, 4], [flat, fc1, relu, fc2])
+
+
+@pytest.mark.unit
+def test_mlp_stages_merge_activations_and_find_the_input():
+    stages = modelviz.mlp_stages(mlp_trace())
+    assert [s["name"] for s in stages] == ["flatten", "fc1", "fc2"]
+    assert stages[1]["values"] == [0.0, 0.5, 2.0]  # the relu output, not the pre-activation
+    assert stages[0]["weights"] is None and stages[2]["weights"] is not None
+
+
+@pytest.mark.unit
+def test_mlp_graph_columns_colours_and_strongest_edges():
+    from indah.components import Graph
+
+    nodes, edges, _ = modelviz.mlp_graph(mlp_trace(), max_neurons=64, k=2)
+    Graph(nodes, edges, layout="given", directed=True)  # a real Graph accepts it (ids, positions)
+    by_id = {n["id"]: n for n in nodes}
+    assert by_id["s0n0"]["x"] == 0 and by_id["s2n0"]["x"] == 2 * modelviz.MLP_X_GAP
+    assert by_id["s1n2"]["color"] != by_id["s1n0"]["color"]  # activation drives colour
+    into_fc2_0 = [e for e in edges if e["target"] == "s2n0"]
+    assert len(into_fc2_0) == 2  # only the k strongest of three
+    assert all(e["id"].startswith("e2_") for e in into_fc2_0)
+    # neuron 0 of fc2: weights [1, 0, 2] times inputs [0, .5, 2] -> strengths [0, 0, 4]
+    assert [e["source"] for e in into_fc2_0][-1] == "s1n2" and into_fc2_0[-1]["color"] == "#2e6d62"
+    negative = [e for e in edges if e["target"] == "s2n1"]
+    assert any(e["color"] == "#b5296b" for e in negative)
+
+
+@pytest.mark.unit
+def test_mlp_graph_caps_neurons_and_folds_the_rest():
+    nodes, _, _ = modelviz.mlp_graph(mlp_trace(), max_neurons=2)
+    ids = [n["id"] for n in nodes]
+    assert sum(i.startswith("s1n") for i in ids) == 2
+    more = [n for n in nodes if n["id"] == "s1more"]
+    assert more and more[0]["label"] == "+ 1 more"
+    with pytest.raises(ValueError):
+        modelviz.mlp_graph(mlp_trace(), max_neurons=0)
+    with pytest.raises(ValueError, match="no fully connected"):
+        modelviz.mlp_graph(modelviz.Trace([1], []))
+
+
+@pytest.mark.unit
+def test_mlp_graph_ids_are_stable_and_hostile_names_are_data():
+    t = mlp_trace()
+    t.layers[1]["name"] = "<script>"
+    nodes, edges, _ = modelviz.mlp_graph(t)
+    again, edges2, _ = modelviz.mlp_graph(t)
+    assert [n["id"] for n in nodes] == [n["id"] for n in again]
+    assert [e["id"] for e in edges] == [e["id"] for e in edges2]
+    assert any(n["group"] == "<script>" for n in nodes)
+
+
+@pytest.mark.unit
+def test_mlp_view_slider_lights_the_chosen_layer_and_shows_its_weights():
+    view = modelviz.MLPView(mlp_trace(), k=2)
+    graph, slider, text, heat = view.children
+    assert slider._max == 2
+    assert "fc1: 3 neurons" in text._source.value
+    first = graph._highlight()
+    assert all(e.startswith("e1_") for e in first["edges"])
+    slider._value.value = 2
+    assert all(e.startswith("e2_") for e in graph._highlight()["edges"])
+    assert "fc2: 2 neurons" in text._source.value
+    z = heat.reactive_props()["z"]()
+    assert len(z) == 3 and len(z[0]) == 2 and z[2] == [2, 0.5]  # column-major: z[x][y]
+    slider._value.value = 99  # clamped to the last layer
+    assert "fc2" in text._source.value
+    with pytest.raises(ValueError):
+        modelviz.MLPView(modelviz.Trace([1, 4], [mlp_trace().layers[0]]))

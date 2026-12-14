@@ -10,6 +10,7 @@ from ..model_samples import (
     CNN,
     SYNTHETIC_LAYERS,
     TRACE_CNN,
+    TRACE_MLP,
     TRANSFORMER_BLOCK,
     synthetic_info,
     synthetic_record,
@@ -128,6 +129,21 @@ def feature_maps_check(pw) -> None:
     expect(page.get_by_text("dead channels")).to_be_visible()
 
 
+def mlp(ctx: indah.Context) -> indah.Component:
+    return modelviz.MLPView(modelviz.Trace.from_json(TRACE_MLP))
+
+
+def mlp_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.get_by_text("1: 32 neurons (32 listed)")).to_be_visible()
+    slider = page.get_by_role("slider")
+    slider.focus()
+    slider.press("ArrowRight")
+    expect(page.get_by_text("3: 16 neurons (16 listed)")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -186,6 +202,20 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(56,),
             check=feature_maps_check,
+        ),
+        Page(
+            slug="mlp",
+            title="A fully connected network",
+            summary=(
+                "A noisy 7 went through a small trained network (784, 32, 16 and 10 neurons). "
+                "Colour is activation; the strongest connections into the chosen layer are drawn "
+                "with their strength, teal for a push up and magenta for a push down. The last "
+                "layer's brightest neuron is the answer."
+            ),
+            build=mlp,
+            docs="models.md",
+            adr=(56,),
+            check=mlp_check,
         ),
         Page(
             slug="diagram",
