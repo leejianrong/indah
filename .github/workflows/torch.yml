@@ -1,0 +1,39 @@
+name: Real torch (modelviz)
+
+# ADR-0055: indah never depends on torch, so the fast gate tests the model readers against fakes.
+# This job installs the CPU torch wheel (here only, never in dev, e2e or an extra) and runs the
+# tests marked `torch` against real modules built from config with random weights (no downloads).
+# Informational at first: it is not a required check. Run it before a release that touches modelviz.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "src/indah/modelviz.py"
+      - "src/indah/modelviz/**"
+      - "tests/torch/**"
+      - "pyproject.toml"
+      - ".github/workflows/torch.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: torch-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  torch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - name: Install the CPU torch wheel (this job only)
+        run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Tests marked torch
+        run: uv run --no-sync pytest tests/torch -m torch -q

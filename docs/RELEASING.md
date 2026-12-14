@@ -211,3 +211,7 @@ Replace `X.Y.Z` with the version. A release candidate is `X.Y.ZrcN` and follows 
 
 If a step fails after the tag exists, fix forward with a patch release (`X.Y.Z+1`); do not move or
 delete a published tag.
+
+## Real-torch tests (modelviz)
+
+The `torch` workflow (`.github/workflows/torch.yml`) runs `tests/torch` against the CPU torch wheel. It is informational, not a required check, and torch is installed only in that job: never in `dev`, `e2e` or any extra. Before a release that touches `indah.modelviz`, run it from the Actions tab (workflow_dispatch) and read the result. Locally: `uv pip install torch --index-url https://download.pytorch.org/whl/cpu` into a scratch venv, then `pytest tests/torch`.

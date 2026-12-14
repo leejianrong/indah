@@ -132,6 +132,7 @@ markers = [
     "e2e: end-to-end tests through a real launched app / browser",
     "pyodide: every runnable Studio page runs in the browser with Pyodide (ADR-0041); own CI job",
     "expects_csp_violation: this e2e test provokes a CSP violation on purpose (see conftest)",
+    "torch: real torch on CPU (ADR-0055); own CI workflow, skipped when torch is not installed",
     "redis: runs against a real Redis at INDAH_TEST_REDIS_URL; skipped when it is not set",
     "multireplica: three replicas + Redis + two balancers in Docker (IND-211); opt-in with INDAH_TEST_MULTIREPLICA=1",
     "raw_events: post events without the tab connecting first (see tests/integration/conftest.py)",
