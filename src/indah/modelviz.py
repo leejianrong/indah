@@ -301,8 +301,8 @@ def model_graph(
     for node_id, node in shown.items():
         held = sum(1 for _ in _subtree(node)) - 1
         folded = bool(node["children"]) and not any(_id(c) in shown for c in node["children"])
-        label = node["name"].rsplit(".", 1)[-1] or node["type"]
-        text = f"{label}: {node['type']}"
+        leaf_name = node["name"].rsplit(".", 1)[-1]
+        text = f"{leaf_name}: {node['type']}" if leaf_name else node["type"]
         if folded:
             text += f" ({held} inside)"
         if node["params"]:
