@@ -693,3 +693,85 @@ class TrainingProbe:
 
     def __exit__(self, *exc: Any) -> None:
         self.remove()
+
+
+def _log10(value: Any) -> float | None:
+    if not isinstance(value, (int, float)) or value != value:
+        return None
+    return math.log10(max(float(value), 1e-12))
+
+
+def TrainingView(
+    stream: Any,
+    *,
+    layers: list[str] | None = None,
+    max_steps: int = 5000,
+    max_layers: int = 64,
+    chart_layers: int = 6,
+) -> Any:
+    """Live training diagnostics from a ``Stream`` of ``TrainingProbe`` records.
+
+    Draws the loss and the learning rate, the gradient norm of a few layers over steps, and
+    three layer-by-step heatmaps: gradient norm (as log10), the share of dead channels and the
+    activation standard deviation. Hold the stream with ``ctx.tail(probe.topic)``. ``layers``
+    names the rows (default: the layers of the first record, so pass it if the stream starts
+    empty); more than ``max_layers`` (at most 64) raises ``ValueError``. ``chart_layers`` layers,
+    evenly spaced, get a line each. Records past ``max_steps`` are not drawn.
+    """
+    from . import components as c
+
+    max_steps = _ceiling("max_steps", max_steps, 1, PROBE_MAX_STEPS)
+    max_layers = _ceiling("max_layers", max_layers, 1, 64)
+    chart_layers = _ceiling("chart_layers", chart_layers, 1, 12)
+    names = list(layers) if layers is not None else None
+    if names is None:
+        first = next((r for r in stream.value if isinstance(r, dict) and r.get("layers")), None)
+        if first is None:
+            raise ValueError("TrainingView needs layers=[...] when its stream has no record yet")
+        names = list(first["layers"])
+    if len(names) > max_layers:
+        raise ValueError(f"{len(names)} layers; pass layers=[...] of at most {max_layers}")
+    step = max(1, len(names) // chart_layers)
+    shown = names[::step][:chart_layers]
+    loss = c.Chart(series=["loss"], title="Loss", x_label="step", height=200)
+    lr = c.Chart(series=["learning rate"], title="Learning rate", x_label="step", height=140)
+    grad_lines = c.Chart(
+        series=[{"label": n} for n in shown], title="Gradient norm", x_label="step", height=220
+    )
+    maps = {
+        "grad": c.Heatmap(title="Gradient norm (log10)", row_labels=names, origin="top"),
+        "dead": c.Heatmap(title="Dead channels", row_labels=names, origin="top", zmin=0, zmax=1),
+        "std": c.Heatmap(title="Activation std", row_labels=names, origin="top"),
+    }
+    seen = [0]
+
+    def draw(record: Any) -> None:
+        if seen[0] >= max_steps or not isinstance(record, dict) or "layers" not in record:
+            return
+        rows = record.get("layers") or {}
+        x = record.get("step", seen[0])
+        seen[0] += 1
+        loss.push(x, record.get("loss"))
+        lr.push(x, record.get("lr"))
+        grad_lines.push(x, *[(rows.get(n) or {}).get("grad") for n in shown])
+        maps["grad"].push_column([_log10((rows.get(n) or {}).get("grad")) for n in names])
+        maps["dead"].push_column([(rows.get(n) or {}).get("dead") for n in names])
+        maps["std"].push_column([(rows.get(n) or {}).get("std") for n in names])
+
+    def clear() -> None:
+        seen[0] = 0
+        for comp in (loss, lr, grad_lines, *maps.values()):
+            comp.clear()
+
+    def on_change(kind: str, rows: list[Any]) -> None:
+        if kind == "replace":
+            clear()
+        for record in rows:
+            draw(record)
+
+    for record in stream.value:
+        draw(record)
+    stream.listen(on_change)
+    return c.Column(
+        [loss, lr, grad_lines, maps["grad"], maps["dead"], maps["std"]],
+    )

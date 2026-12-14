@@ -39,6 +39,21 @@ file = indah.DownloadFile(
 )
 ```
 
+## Watch training
+
+`TrainingProbe` attaches to your model and costs almost nothing between samples. Every tenth training step (set with `every`) it reduces each layer's output on the device and makes one transfer to the host. It reads gradients from `p.grad`, so there are no backward hooks. Call it once per step, after `backward()`:
+
+```python
+probe = modelviz.TrainingProbe(model, every=10)
+...
+loss.backward()
+probe.step(step, loss=loss.item(), lr=opt.param_groups[0]["lr"])
+```
+
+It publishes to `probe.topic` from any thread, so training can run in a worker. In the page, hold it with `records = ctx.tail(probe.topic)` and draw it with `modelviz.TrainingView(records, layers=[...])`. The page below feeds the same view an invented run.
+
+<indah-live page="models/training"></indah-live>
+
 ## Keep a description
 
 `info.to_json()` gives plain JSON, and `ModelInfo.from_json(text)` reads it back. Store it next to your results to show a model later, in a notebook or on a machine with no torch. More than 20,000 modules, a depth over 64, names over 200 characters or a text over 2 MB raise `ValueError`.
