@@ -560,3 +560,69 @@ def test_patch_attention_overlay_follows_the_selected_token_and_head(mv):
                 browser.close()
     finally:
         handle.stop()
+
+
+def test_encoder_block_pulse_runs_in_the_browser_and_boxes_select(mv):
+    import indah
+    from indah import Column, Session, Signal, Text
+    from indah.launch import launch
+
+    mv.register()
+    picked = Signal(None)
+
+    def build(ctx) -> Session:
+        return Session(
+            Column(
+                children=[
+                    mv.EncoderBlock(None, selected=picked),
+                    Text(lambda: f"picked {picked.value}"),
+                ]
+            )
+        )
+
+    handle = launch(indah.create_app(session_factory=build), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 900, "height": 900})
+                posts = []
+                page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+                page.goto(handle.url)
+                host = page.locator("indah-x-encoder-block")
+                expect(host.locator("canvas")).to_be_visible()
+                before = len(posts)
+                host.get_by_label("Speed").select_option("4")
+                host.get_by_role("button", name="Play").click()
+                expect(host.get_by_role("button", name="Pause")).to_be_visible()
+                page.wait_for_function(
+                    "() => !document.querySelector('indah-x-encoder-block')._playing"
+                )
+                expect(host.get_by_role("status")).to_contain_text("The pulse has reached add")
+                assert len(posts) == before, "the pulse must not post events"
+                # click the attention box (index 2), then the keyboard moves on
+                box = page.evaluate(
+                    "() => { const e = document.querySelector('indah-x-encoder-block');"
+                    " const C = customElements.get('indah-x-encoder-block');"
+                    " return C.layout(e._nodes, e._arcs, 0).boxes[2]; }"
+                )
+                host.locator("canvas").click(position={"x": box["x"] + 10, "y": box["y"] + 10})
+                expect(page.get_by_text("picked 2")).to_be_visible()
+                expect(host.get_by_role("status")).to_contain_text("multi-head attention (attn)")
+                host.locator("canvas").focus()
+                page.keyboard.press("ArrowDown")
+                expect(page.get_by_text("picked 3")).to_be_visible()
+                # reduced motion: Play jumps to the end
+                page2 = browser.new_context(reduced_motion="reduce").new_page()
+                page2.goto(handle.url)
+                h2 = page2.locator("indah-x-encoder-block")
+                h2.get_by_role("button", name="Play").click()
+                assert (
+                    page2.evaluate("document.querySelector('indah-x-encoder-block')._playing")
+                    is False
+                )
+                expect(h2.get_by_role("status")).to_contain_text("The pulse has reached add")
+            finally:
+                browser.close()
+    finally:
+        handle.stop()

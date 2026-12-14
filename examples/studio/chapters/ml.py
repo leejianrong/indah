@@ -9,6 +9,7 @@ from ..core import Chapter, Page
 from ..model_samples import (
     ATTENTION,
     CNN,
+    ENCODER_FLOW,
     RESIDUAL,
     SYNTHETIC_LAYERS,
     TRACE_CNN,
@@ -283,6 +284,28 @@ def patch_attention_check(pw) -> None:
     expect(page.get_by_text("Patch 21 (row 2, column 5) looks most at")).to_be_visible()
 
 
+def encoder(ctx: indah.Context) -> indah.Component:
+    package = _modelviz_package()
+    if package is None:
+        return indah.Text("This page needs the separate package: pip install indah-modelviz")
+    scores = package.class_scores(
+        [0.2, 3.1, 1.4, -0.5, 0.9, 2.2], ["cat", "dog", "fox", "owl", "bee", "elk"]
+    )
+    return package.EncoderBlock(ENCODER_FLOW, scores=scores)
+
+
+def encoder_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    host = page.locator("indah-x-encoder-block")
+    expect(host.locator("canvas")).to_be_visible()
+    host.get_by_label("Speed").select_option("4")
+    host.get_by_role("button", name="Play").click()
+    page.wait_for_function("() => !document.querySelector('indah-x-encoder-block')._playing")
+    expect(host.get_by_role("status")).to_contain_text("The pulse has reached")
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -445,6 +468,24 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(56,),
             check=patch_attention_check,
+            local_only=(
+                "it needs the separate indah-modelviz package (a browser module), which the "
+                "docs' browser runtime does not install"
+            ),
+        ),
+        Page(
+            slug="encoder-block",
+            title="An encoder block",
+            summary=(
+                "One transformer block as a flow chart, drawn from the real dataflow of a model "
+                "(the demo uses a stored dataflow; with none it draws the standard block). "
+                "The pink arcs are the residual connections. Press Play: one pulse goes down the "
+                "column, another takes each arc and meets it at the add."
+            ),
+            build=encoder,
+            docs="models.md",
+            adr=(56,),
+            check=encoder_check,
             local_only=(
                 "it needs the separate indah-modelviz package (a browser module), which the "
                 "docs' browser runtime does not install"

@@ -60,7 +60,7 @@ def test_register_adds_the_module_once_and_is_repeatable(mv):
     mv.register()
     reg = _REGISTRY[mv.LAYER_STACK_TYPE]
     assert reg.forward == ("select",) and reg.fallback == "summary" and reg.module
-    assert set(_REGISTRY) == {mv.LAYER_STACK_TYPE, mv.PATCH_VIEW_TYPE}
+    assert set(_REGISTRY) == {mv.LAYER_STACK_TYPE, mv.PATCH_VIEW_TYPE, mv.ENCODER_BLOCK_TYPE}
 
 
 def test_validate_slabs_refuses_hostile_input(mv):
@@ -313,3 +313,94 @@ def test_patch_view_weights_that_are_not_one_number_per_token_show_nothing(mv):
     session = Session(mv.PatchView(png_bytes(), grid=(2, 2), weights=[2, -1, 0.5, 0, 1]))
     node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.PATCH_VIEW_TYPE)
     assert node.reactive_props()["weights"]() == [1.0, 0.0, 0.5, 0.0, 1.0]  # clamped to 0..1
+
+
+def test_encoder_block_without_a_flow_is_the_standard_pre_norm_block(mv):
+    nodes, arcs = mv.encoder_block_spec(None)
+    assert [n["kind"] for n in nodes] == ["input", "norm", "attn", "add", "norm", "mlp", "add"]
+    assert arcs == [[0, 3], [3, 6]]
+    for broken in ({}, {"nodes": []}, {"nodes": [{"op": "x"}], "edges": "no"}, 5):
+        assert mv.encoder_block_spec(broken)[1] == [[0, 3], [3, 6]]
+
+
+def test_encoder_block_follows_a_real_flow_and_folds_neighbours(mv):
+    def n(op, name):
+        return {"op": op, "name": name, "target": name}
+
+    flow = {
+        "nodes": [
+            n("placeholder", "x"),
+            n("call_module", "ln1"),
+            n("call_module", "attn"),
+            n("call_function", "add"),
+            n("call_module", "ln2"),
+            n("call_module", "mlp.fc1"),
+            n("call_module", "mlp.act"),
+            n("call_module", "mlp.fc2"),
+            n("call_function", "add_1"),
+            n("output", "output"),
+        ],
+        "edges": [
+            [0, 1],
+            [1, 2],
+            [2, 3],
+            [0, 3],
+            [3, 4],
+            [4, 5],
+            [5, 6],
+            [6, 7],
+            [7, 8],
+            [3, 8],
+            [8, 9],
+        ],
+    }
+    nodes, arcs = mv.encoder_block_spec(flow)
+    assert [x["kind"] for x in nodes] == [
+        "input",
+        "norm",
+        "attn",
+        "add",
+        "norm",
+        "mlp",
+        "add",
+        "head",
+    ]
+    assert arcs == [[0, 3], [3, 6]]  # the two skips, in folded numbering; the folded edges vanish
+    from indah.modelviz import ModelInfo
+
+    info = ModelInfo(
+        {"name": "", "type": "T", "params": 0, "trainable": 0, "param_shapes": {}, "children": []},
+        flow,
+    )
+    assert mv.encoder_block_spec(info) == (nodes, arcs)  # a ModelInfo works like its flow
+
+
+def test_class_scores_is_a_softmax_of_the_top_classes_and_refuses_junk(mv):
+    top = mv.class_scores([0.0, 2.0, 1.0], ["a", "b", "c"], top=2)
+    assert [t["label"] for t in top] == ["b", "c"] and 0.66 < top[0]["value"] < 0.67
+    for logits, labels in (([], []), ([1.0], ["a", "b"]), ([float("nan")], ["a"])):
+        with pytest.raises(ValueError):
+            mv.class_scores(logits, labels)
+
+
+def test_encoder_block_select_ignores_junk_and_scores_are_checked(mv):
+    from indah import Session
+    from indah.reactive import Signal
+    from indah.session import walk
+
+    mv.register()
+    chosen = Signal(None)
+    view = mv.EncoderBlock(None, scores=Signal([{"label": "cat", "value": 0.9}]), selected=chosen)
+    session = Session(view)
+    node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.ENCODER_BLOCK_TYPE)
+    for junk in (None, {}, {"index": "1"}, {"index": -1}, {"index": 7}, {"index": True}):
+        node._handlers["select"](junk)
+    assert chosen.value is None
+    node._handlers["select"]({"index": 6})
+    assert chosen.value == 6
+    assert node.reactive_props()["scores"]() == [{"label": "cat", "value": 0.9}]
+    bad = mv.EncoderBlock(None, scores=Signal([{"label": "x", "value": "big"}]))
+    node2 = next(
+        n for n in walk(Session(bad).root) if getattr(n, "type", "") == mv.ENCODER_BLOCK_TYPE
+    )
+    assert node2.reactive_props()["scores"]() == []
