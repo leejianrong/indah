@@ -243,3 +243,14 @@ before P1 grows the source (721,149 of 725,000 after IND-293).
   `symbolic_trace` rarely produces for Hugging Face models. The decision: the encoder block takes a
   `ModelInfo` with a flow when there is one, and otherwise a user-declared block description (the fallback
   this ADR already names). indah calls no Hugging Face tracer.
+
+## Amendment 2026-12-15 (IND-320 to IND-323): the ViT views
+
+`indah-modelviz` gained `PatchView` (a picture as patches and a token strip), `PatchAttention`
+(the patches shaded by one head's attention from the selected token) and `EncoderBlock` (an encoder
+block as a flow chart with residual arcs). All three are browser-side: Play and the pulse run in the
+page and send nothing, `prefers-reduced-motion` jumps to the end, and a picture is accepted only as
+PNG or JPEG bytes served through the session (the browser takes only a relative `api/file/` link).
+`EncoderBlock` follows the fx dataflow when given one and otherwise draws the standard pre-norm block
+(the user-declared fallback this ADR planned). Nothing here changes the wire protocol, the shell or
+the core install; the release is still the owner's call.

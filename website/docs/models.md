@@ -98,6 +98,8 @@ Press **Play** to sweep the input through the network, drag the scrubber to stop
 
 `EncoderBlock(flow)` draws one transformer encoder block as a flow chart: norm, attention, add, norm, MLP, add, with the residual connections as arcs on the side. Give it the `flow` of `inspect_model(block, x, graph="fx")` and it follows your model's real dataflow (neighbouring operations of one kind fold into one box, and every edge that skips a box is a residual arc); with no flow it draws the standard pre-norm block. **Play** sends a pulse down the column while a second pulse takes each arc and meets it at the add; it runs in the browser, sends nothing, and jumps to the end under `prefers-reduced-motion`. `scores=class_scores(logits, labels)` adds the head's top classes as bars. Click a box or use the arrow keys to select it.
 
+`examples/trace_vit.py` puts the three together for a tiny Hugging Face ViT built from a config (no download): upload a picture, press Play to watch it become tokens, click a patch to see where it looks, with the encoder block below. It needs `pip install indah-modelviz`; torch, transformers and Pillow are yours.
+
 `examples/trace_cnn_slabs.py` is a complete app: upload a picture and watch it sweep through a small CNN. The Studio has the same page (Models, "A picture through the layers") when you run it locally; the docs' browser runtime cannot install the package, so there is no live embed here.
 
 ### Try it on your own pictures and digits
