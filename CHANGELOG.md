@@ -13,6 +13,7 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ### Added
 - **`indah.modelviz.ModelInfo`** (IND-293, ADR-0055): a torch-free description of a neural network as a tree of modules with parameter counts and shapes. `to_json` and `from_json` round-trip it as plain JSON (never pickle), and `from_json` rejects more than 20,000 modules, depth over 64, names over 200 characters and a text over 2 MB with `ValueError`. Not in `indah.__all__`; the reader for live models comes next.
+- **`indah.modelviz.inspect_model(model, example_input=None)`** (IND-294, ADR-0055): reads a model's module tree, parameter counts and parameter shapes into a `ModelInfo`, duck-typed so indah never imports torch. With an `example_input` it runs one `no_grad` forward pass in eval mode and records each module's input and output shapes and call order; hooks are removed and training flags restored afterwards, even on error. Pass a module from your own code, never one loaded from a file a visitor sent.
 
 ### Docs
 - **ADR-0056 questions answered** (IND-E35): the owner accepted all five recommendations (separate package under `packages/modelviz`, config-built random-weight models in real-torch tests, MLP caps of 64 neurons and 8 edges, `Upload` and `TextInput` first). The Python-source size cap is still under review.
