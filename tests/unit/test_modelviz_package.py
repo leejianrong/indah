@@ -169,3 +169,10 @@ def test_layer_stack_textures_read_the_session_after_wiring(mv):
     urls = node.reactive_props()["textures"]()
     assert any(u and u.startswith("api/file/") for u in urls)
     assert isinstance(node.session, indah.Session)
+
+
+def test_layer_stack_sweep_is_an_opt_in_static_prop(mv):
+    mv.register()
+    on = mv.LayerStack([slab()], sweep=True)
+    off = mv.LayerStack([slab()])
+    assert on.static_props()["sweep"] is True and "sweep" not in off.static_props()
