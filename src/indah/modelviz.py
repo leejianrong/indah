@@ -12,6 +12,7 @@ checks the schema and enforces hard limits, raising ``ValueError`` like ``parse_
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Iterator
 from contextlib import nullcontext
@@ -241,3 +242,167 @@ def _trace_shapes(model: Any, root: dict[str, Any], example_input: Any) -> None:
             h.remove()
         for m, flag in flags:
             m.training = flag
+
+
+ROOT_ID = "(model)"  # parentheses cannot occur in an attribute path, so it never collides
+
+
+def _id(node: dict[str, Any]) -> str:
+    return node["name"] or ROOT_ID
+
+
+def _short(n: int) -> str:
+    for unit, size in (("B", 1_000_000_000), ("M", 1_000_000), ("K", 1_000)):
+        if n >= size:
+            return f"{n / size:.1f}{unit}".replace(".0", "")
+    return str(n)
+
+
+def _dims(shapes: list[list[int]]) -> str:
+    return " and ".join("x".join(map(str, s)) for s in shapes[:2])
+
+
+def _visible(info: ModelInfo, depth: int, expanded: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """The modules shown, by id, mapped to the module (or collapsed block) that stands for them."""
+    shown: dict[str, dict[str, Any]] = {}
+    stack = [(info.root, 0)]
+    while stack:
+        node, level = stack.pop()
+        shown[_id(node)] = node
+        if level < depth or _id(node) in expanded:
+            stack.extend((c, level + 1) for c in reversed(node["children"]))
+    return shown
+
+
+def model_graph(
+    info: ModelInfo, depth: int = 3, expanded: frozenset[str] | set[str] = frozenset()
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(nodes, edges)`` for a ``Graph(layout="layered", directed=True)``.
+
+    The module tree drawn parent to child down to ``depth`` levels; a module deeper than that
+    collapses into its ancestor, whose label says how many modules it holds. Ids in ``expanded``
+    show their children. A node's radius follows its parameter count, ``group`` is its class,
+    and a frozen module has a dashed outline. When ``info`` has shapes, dashed edges join the
+    modules in the order they were first called, labelled with the shape that flows along.
+    """
+    shown = _visible(info, depth, frozenset(expanded))
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    rep: dict[str, str] = {}  # every module name -> the shown node standing for it
+    stack = [(info.root, _id(info.root))]
+    while stack:
+        node, shown_as = stack.pop()
+        node_id = _id(node)
+        if node_id in shown:
+            shown_as = node_id
+        rep[node["name"]] = shown_as
+        stack.extend((c, shown_as) for c in node["children"])
+    for node_id, node in shown.items():
+        held = sum(1 for _ in _subtree(node)) - 1
+        folded = bool(node["children"]) and not any(_id(c) in shown for c in node["children"])
+        label = node["name"].rsplit(".", 1)[-1] or node["type"]
+        text = f"{label}: {node['type']}"
+        if folded:
+            text += f" ({held} inside)"
+        if node["params"]:
+            text += f", {_short(node['params'])} params"
+        spec: dict[str, Any] = {
+            "id": node_id,
+            "label": text,
+            "group": node["type"],
+            "size": round(5 + 2.5 * min(5.0, math.log10(1 + node["params"])), 1),
+        }
+        if node["params"] and not node["trainable"]:
+            spec["dash"] = True
+        nodes.append(spec)
+        for child in node["children"]:
+            if _id(child) in shown:
+                edges.append({"source": node_id, "target": _id(child), "id": f"c:{_id(child)}"})
+    order = sorted(
+        (n for n in info.walk() if "call" in n and not n["children"]), key=lambda n: n["call"]
+    )
+    last: dict[str, Any] | None = None
+    seen: set[tuple[str, str]] = set()
+    for node in order:
+        here = rep[node["name"]]
+        if last is not None and rep[last["name"]] != here:
+            pair = (rep[last["name"]], here)
+            if pair not in seen:
+                seen.add(pair)
+                edge = {
+                    "source": pair[0],
+                    "target": pair[1],
+                    "id": f"f:{pair[0]}>{pair[1]}",
+                    "dash": True,
+                }
+                if last["out_shapes"]:
+                    edge["label"] = _dims(last["out_shapes"])
+                edges.append(edge)
+        last = node
+    return nodes, edges
+
+
+def _subtree(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    stack = [node]
+    while stack:
+        n = stack.pop()
+        yield n
+        stack.extend(n["children"])
+
+
+def describe(info: ModelInfo, node_id: str | None) -> tuple[str, dict[str, list[Any]]]:
+    """Plain text and a parameter table (a ``DataFrame`` source) for the selected module."""
+    node = next((n for n in info.walk() if _id(n) == node_id), None)
+    if node is None:
+        return "Select a module to see its shapes and parameters.", {"columns": [], "rows": []}
+    lines = [
+        f"{node['name'] or 'model'}: {node['type']}",
+        f"{node['params']:,} parameters, {node['trainable']:,} trainable",
+    ]
+    if node.get("in_shapes"):
+        lines.append(f"in: {_dims(node['in_shapes'])}")
+    if node.get("out_shapes"):
+        lines.append(f"out: {_dims(node['out_shapes'])}")
+    rows = [[k, "x".join(map(str, v))] for k, v in node["param_shapes"].items()]
+    return "\n".join(lines), {"columns": ["parameter", "shape"], "rows": rows}
+
+
+def ModelView(info: ModelInfo, *, depth: int = 3, height: int = 480) -> Any:
+    """The architecture as a ``Graph`` with a detail panel and a text outline.
+
+    Select a module to see its shapes and parameters; selecting a block that was collapsed opens
+    it (the rest of the graph keeps its place). The outline below is the keyboard and screen
+    reader path. Build it inside a per-session builder if the app serves more than one person.
+    """
+    from . import components as c
+    from .reactive import Signal, batch, computed, effect
+
+    selected: Signal[str | None] = Signal(None)
+    expanded: Signal[frozenset[str]] = Signal(frozenset())
+
+    def open_selected() -> None:
+        sel = selected.value
+        if sel and sel not in expanded.peek():
+            batch(lambda: expanded.set(expanded.peek() | {sel}))
+
+    effect(open_selected)
+    graph_data = computed(lambda: model_graph(info, depth, expanded.value))
+    detail = computed(lambda: describe(info, selected.value))
+    graph = c.Graph(
+        lambda: graph_data.value[0],
+        lambda: graph_data.value[1],
+        layout="layered",
+        directed=True,
+        update="keep",
+        height=height,
+        selected=selected,
+        label="Model architecture",
+    )
+    return c.Column(
+        [
+            graph,
+            c.Text(lambda: detail.value[0], variant="mono"),
+            c.DataFrame(lambda: detail.value[1], label="Parameters"),
+            c.Expander([c.JsonTree(info.root, expanded=2)], label="Outline"),
+        ]
+    )

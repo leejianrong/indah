@@ -276,3 +276,96 @@ def test_no_new_required_or_optional_dependencies():
     extras = data["project"]["optional-dependencies"].values()
     everything = list(data["project"]["dependencies"]) + [d for ds in extras for d in ds]
     assert not [d for d in everything if d.lower().startswith("torch")]
+
+
+def deep_info():
+    """Net(features=Seq(conv, relu), head=Seq(fc, out)): 7 modules, one layer of nesting."""
+
+    def n(name, type_="Linear", params=0, kids=(), **extra):
+        return {
+            "name": name,
+            "type": type_,
+            "params": params,
+            "trainable": params,
+            "param_shapes": {},
+            "children": list(kids),
+            **extra,
+        }
+
+    feats = n(
+        "features",
+        "Sequential",
+        20,
+        [
+            n("features.0", "Conv2d", 20, call=0, out_shapes=[[1, 4, 8]], in_shapes=[[1, 3, 8]]),
+            n("features.1", "ReLU", call=1, out_shapes=[[1, 4, 8]], in_shapes=[[1, 4, 8]]),
+        ],
+    )
+    head = n(
+        "head",
+        "Sequential",
+        12,
+        [n("head.0", "Linear", 12, call=2, out_shapes=[[1, 3]], in_shapes=[[1, 4, 8]])],
+    )
+    return ModelInfo(n("", "Net", 32, [feats, head]))
+
+
+@pytest.mark.unit
+def test_model_graph_collapses_by_depth_and_expands_on_request():
+    info = deep_info()
+    nodes, edges = modelviz.model_graph(info, depth=1)
+    ids = [x["id"] for x in nodes]
+    assert ids == ["(model)", "features", "head"] and len(edges) >= 2
+    assert "inside" in nodes[1]["label"] and "2 inside" in nodes[1]["label"]
+    nodes2, _ = modelviz.model_graph(info, depth=1, expanded={"features"})
+    assert [x["id"] for x in nodes2] == ["(model)", "features", "features.0", "features.1", "head"]
+    # ids are stable: expanding keeps every earlier id
+    assert set(ids) <= {x["id"] for x in nodes2}
+
+
+@pytest.mark.unit
+def test_model_graph_call_order_edges_follow_shapes_between_visible_nodes():
+    _, edges = modelviz.model_graph(deep_info(), depth=1)
+    flow = [e for e in edges if e.get("dash")]
+    assert [(e["source"], e["target"]) for e in flow] == [("features", "head")]
+    assert flow[0]["label"] == "1x4x8"
+    _, edges3 = modelviz.model_graph(deep_info(), depth=3)
+    chain = [(e["source"], e["target"]) for e in edges3 if e.get("dash")]
+    assert chain == [("features.0", "features.1"), ("features.1", "head.0")]
+
+
+@pytest.mark.unit
+def test_model_graph_styles_and_hostile_names_build_a_real_graph():
+    from indah.components import Graph
+
+    t = json.loads(deep_info().to_json())["root"]
+    t["children"][0]["name"] = '<script>"&'
+    t["children"][0]["children"] = []
+    t["children"][1]["trainable"] = 0
+    info = ModelInfo(t)
+    nodes, edges = modelviz.model_graph(info)
+    Graph(nodes, edges, layout="layered", directed=True)  # raises on a bad id or edge
+    assert any(x["id"] == '<script>"&' for x in nodes)
+    assert [x for x in nodes if x["id"] == "head"][0]["dash"] is True
+    sizes = [x["size"] for x in nodes]
+    assert min(sizes) >= 5 and max(sizes) <= 17.5
+
+
+@pytest.mark.unit
+def test_describe_selected_module():
+    text, table = modelviz.describe(deep_info(), "head.0")
+    assert "12 parameters" in text and "in: 1x4x8" in text and "out: 1x3" in text
+    assert modelviz.describe(deep_info(), None)[1]["rows"] == []
+    assert table["columns"] == ["parameter", "shape"]
+
+
+@pytest.mark.unit
+def test_model_view_selecting_a_collapsed_block_expands_it():
+    view = modelviz.ModelView(deep_info(), depth=1)
+    assert len(view.children) == 4
+    graph = view.children[0]
+    before = graph._cols()["nodes"]["id"]
+    assert "features.0" not in before
+    graph._selected.value = "features"
+    after = graph._cols()["nodes"]["id"]
+    assert set(before) <= set(after) and "features.0" in after
