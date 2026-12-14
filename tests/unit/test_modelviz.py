@@ -410,3 +410,164 @@ def test_model_svg_works_in_an_svg_component_and_as_a_download():
         modelviz.model_svg(deep_info(), themed=False).encode(), "model.svg", "image/svg+xml"
     )
     Download(file)
+
+
+# ---- TrainingProbe, with the tensor maths replaced by fakes (the real maths: tests/torch) ----
+
+
+class FakeParam(Param):
+    def __init__(self, *shape, grad=True):
+        super().__init__(*shape)
+        self.grad = Tensor(*shape) if grad else None
+
+
+class ProbeMod(Mod):
+    """Mod plus the pieces TrainingProbe needs: named_modules, children and pre-hooks."""
+
+    def __init__(self, params=None, children=None):
+        super().__init__(params, children)
+        self._pre = []
+
+    def children(self):
+        return iter(self._children.values())
+
+    def named_modules(self, prefix=""):
+        yield prefix, self
+        for n, c in self._children.items():
+            yield from c.named_modules(f"{prefix}.{n}" if prefix else n)
+
+    def register_forward_pre_hook(self, fn):
+        self._pre.append(fn)
+        pre = self._pre
+
+        class Handle:
+            def remove(self):
+                pre.remove(fn)
+
+        return Handle()
+
+    def parameters(self, recurse=True):
+        return (p for _, p in self.named_parameters(recurse))
+
+    def __call__(self, x):
+        for h in list(self._pre):
+            h(self, (x,))
+        return super().__call__(x)
+
+
+class Host:
+    def __init__(self, values):
+        self.values = values
+
+    def tolist(self):
+        return self.values
+
+
+def probe_model():
+    a = ProbeMod({"w": FakeParam(2, 2)})
+    b = ProbeMod({"w": FakeParam(2, 2)})
+    a._out = b._out = lambda x: Tensor(1, 2)
+    a.detach = b.detach = None
+    return ProbeMod(children={"a": a, "b": b})
+
+
+@pytest.fixture
+def probe_env(monkeypatch):
+    """Fake torch maths: a 'summary' is a marker; the one host transfer returns known numbers."""
+    transfers = []
+    bins = 4
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(no_grad=contextlib.nullcontext))
+    monkeypatch.setattr(modelviz, "_summarise", lambda torch, out, b: f"summary-{b}")
+    monkeypatch.setattr(modelviz, "_grad_norm", lambda torch, params: "grad")
+
+    def to_host(torch, tensors):
+        transfers.append(list(tensors))
+        # 2 layers: width 7 + bins values each, then two gradient norms
+        return [float(i) for i in range(2 * (7 + bins))] + [0.5, 0.25]
+
+    monkeypatch.setattr(modelviz, "_to_host", to_host)
+    # the hook needs tensors that have .detach
+    monkeypatch.setattr(Tensor, "detach", lambda self: self, raising=False)
+    return transfers, bins
+
+
+def run_steps(model, probe, n):
+    results = []
+    for i in range(n):
+        model(Tensor(1, 2))
+        results.append(probe.step(i, loss=1.5, lr=0.1))
+    return results
+
+
+@pytest.mark.unit
+def test_probe_samples_every_n_with_one_transfer_per_sampled_step(probe_env):
+    transfers, bins = probe_env
+    model = probe_model()
+    probe = modelviz.TrainingProbe(model, every=3, bins=bins)
+    assert run_steps(model, probe, 7) == [True, False, False, True, False, False, True]
+    assert len(transfers) == 3  # one host transfer per sampled step, never one per layer
+    record = probe.topic.recent()[0]
+    assert record["step"] == 0 and record["loss"] == 1.5 and record["lr"] == 0.1
+    assert set(record["layers"]) == {"a", "b"}
+    first = record["layers"]["a"]
+    assert (first["mean"], first["dead"], first["hist"]) == (0.0, 6.0, [7.0, 8.0, 9.0, 10.0])
+    assert (first["grad"], record["layers"]["b"]["grad"]) == (0.5, 0.25)
+
+
+@pytest.mark.unit
+def test_probe_keeps_no_tensor_and_detaches_cleanly(probe_env):
+    model = probe_model()
+    probe = modelviz.TrainingProbe(model, every=1, bins=4)
+    run_steps(model, probe, 2)
+    assert probe._pending == {}
+    assert all(
+        not isinstance(v, Tensor) for r in probe.topic.recent() for v in r["layers"].values()
+    )
+    probe.remove()
+    probe.remove()  # twice is fine
+    assert all(m._hooks == [] and m._pre == [] for m in model.modules())
+    model(Tensor(1, 2))
+    assert probe.step(9) is False
+
+
+@pytest.mark.unit
+def test_probe_skips_eval_passes_and_stops_at_max_steps(probe_env):
+    model = probe_model()
+    with modelviz.TrainingProbe(model, every=1, bins=4, max_steps=2) as probe:
+        model.eval()
+        model(Tensor(1, 2))
+        assert probe.step(0) is False
+        model.training = True
+        assert run_steps(model, probe, 4) == [True, True, False, False]
+
+
+@pytest.mark.unit
+def test_probe_ceilings_and_layer_limits(probe_env):
+    model = probe_model()
+    for kwargs in (
+        {"every": 0},
+        {"every": 10_001},
+        {"bins": 3},
+        {"bins": 999},
+        {"max_steps": 0},
+        {"keep_hists": 501},
+        {"max_layers": 1},
+        {"layers": ["nope"]},
+    ):
+        with pytest.raises(ValueError):
+            modelviz.TrainingProbe(model, **kwargs)
+    only = modelviz.TrainingProbe(model, layers=["a"], every=1, bins=4)
+    assert list(only._owners) == ["a"]
+
+
+@pytest.mark.unit
+def test_probe_publishes_from_another_thread_through_the_topic(probe_env):
+    import threading
+
+    model = probe_model()
+    probe = modelviz.TrainingProbe(model, every=1, bins=4)
+    model(Tensor(1, 2))
+    t = threading.Thread(target=lambda: probe.step(5, loss=2.0))
+    t.start()
+    t.join()
+    assert [r["step"] for r in probe.topic.recent()] == [5]

@@ -514,3 +514,182 @@ def _last_out(node: dict[str, Any]) -> list[list[int]]:
         return node["out_shapes"]
     best = max((n for n in _subtree(node) if "call" in n), key=lambda n: n["call"], default=None)
     return best["out_shapes"] if best and "out_shapes" in best else []
+
+
+PROBE_MAX_EVERY = 10_000
+PROBE_MAX_BINS = 256
+PROBE_MAX_STEPS = 100_000
+PROBE_MAX_HISTS = 500
+PROBE_MAX_LAYERS = 256
+
+
+def _ceiling(name: str, value: int, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{name} must be an integer from {low} to {high}, got {value!r}")
+    return value
+
+
+def _summarise(torch: Any, out: Any, bins: int) -> Any:
+    """One 1-D tensor on the output's device: mean, std, absmax, zero fraction, min, max, dead
+    fraction, then ``bins`` histogram counts. Nothing leaves the device."""
+    x = out.detach().float()
+    flat = x.reshape(-1)
+    lo, hi = flat.min(), flat.max()
+    chans = x.abs().amax(dim=[d for d in range(x.dim()) if d != 1]) if x.dim() > 1 else flat.abs()
+    head = torch.stack(
+        [
+            flat.mean(),
+            flat.std() if flat.numel() > 1 else flat.new_zeros(()),
+            flat.abs().max(),
+            (flat == 0).float().mean(),
+            lo,
+            hi,
+            (chans == 0).float().mean(),
+        ]
+    )
+    return torch.cat([head, torch.histc(flat, bins=bins, min=0, max=0)])
+
+
+def _grad_norm(torch: Any, params: list[Any]) -> Any:
+    return torch.stack([p.grad.detach().float().norm() for p in params]).norm().reshape(1)
+
+
+def _to_host(torch: Any, tensors: list[Any]) -> list[float]:
+    """The single device-to-host transfer of a sampled step."""
+    return torch.cat(tensors).tolist()
+
+
+class TrainingProbe:
+    """Cheap training diagnostics for a PyTorch model (ADR-0055).
+
+    Attach it, then call ``probe.step(step, loss=..., lr=...)`` once per iteration after
+    ``loss.backward()``. Every ``every``-th training forward pass the leaf modules reduce their
+    outputs on the device (mean, std, absolute max, zero fraction, dead-channel fraction and a
+    fixed-bin histogram); ``step`` adds the gradient norm of each layer, makes **one** host
+    transfer and publishes one plain dict to ``probe.topic`` with ``publish_threadsafe``, so it
+    works from a worker thread. Gradients are read from ``p.grad``: no backward hooks. A hook
+    stores only small reduced tensors and the probe keeps none after ``step``. ``remove()`` (or
+    ``with probe:``) detaches every hook.
+
+    ``every`` is 1 to 10,000, ``bins`` 4 to 256, ``max_steps`` (sampled records before the probe
+    goes quiet) up to 100,000, ``keep_hists`` (records replayed to a late subscriber) up to 500
+    and ``max_layers`` up to 256; more leaf modules than ``max_layers`` raises ``ValueError``
+    unless ``layers=`` names the ones to watch. The dead fraction is the share of channels
+    (dimension 1) that are zero for the whole batch; it is only meaningful after a ReLU-family
+    activation. Use it from your own training code on a module you built yourself.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        *,
+        every: int = 10,
+        bins: int = 32,
+        max_steps: int = 5000,
+        keep_hists: int = 50,
+        max_layers: int = 64,
+        layers: list[str] | None = None,
+    ) -> None:
+        import torch  # the user's own dependency; indah never installs it
+
+        self._torch = torch
+        self.every = _ceiling("every", every, 1, PROBE_MAX_EVERY)
+        self.bins = _ceiling("bins", bins, 4, PROBE_MAX_BINS)
+        self.max_steps = _ceiling("max_steps", max_steps, 1, PROBE_MAX_STEPS)
+        keep = _ceiling("keep_hists", keep_hists, 1, PROBE_MAX_HISTS)
+        max_layers = _ceiling("max_layers", max_layers, 1, PROBE_MAX_LAYERS)
+        from .push import Topic
+
+        self.topic: Topic[dict[str, Any]] = Topic("modelviz.training", replay=keep)
+        self.records = 0
+        self._model = model
+        self._seen = 0  # training forward passes of the root module
+        self._sampling = False
+        self._pending: dict[str, Any] = {}  # layer name -> a small reduced tensor on the device
+        self._handles: list[Any] = []
+        self._owners: dict[str, Any] = {}  # layer name -> module, for the gradient norms
+        leaves = [(n, m) for n, m in model.named_modules() if n and not list(m.children())]
+        if layers is not None:
+            wanted = set(layers)
+            unknown = wanted - {n for n, _ in leaves}
+            if unknown:
+                raise ValueError(f"unknown layer names {sorted(unknown)[:5]}")
+            leaves = [(n, m) for n, m in leaves if n in wanted]
+        if len(leaves) > max_layers:
+            raise ValueError(
+                f"{len(leaves)} leaf modules; pass layers=[...] or raise max_layers (at most "
+                f"{PROBE_MAX_LAYERS})"
+            )
+        self._handles.append(model.register_forward_pre_hook(self._begin))
+        for name, module in leaves:
+            self._owners[name] = module
+            self._handles.append(module.register_forward_hook(self._hook(name)))
+
+    def _begin(self, module: Any, args: Any) -> None:
+        if module.training:
+            self._sampling = self.records < self.max_steps and self._seen % self.every == 0
+            self._seen += 1
+        else:
+            self._sampling = False
+
+    def _hook(self, name: str) -> Any:
+        def hook(_module: Any, _args: Any, output: Any) -> None:
+            if not self._sampling:
+                return
+            tensor = output[0] if isinstance(output, (tuple, list)) and output else output
+            if hasattr(tensor, "detach"):
+                self._pending[name] = _summarise(self._torch, tensor, self.bins)
+
+        return hook
+
+    def step(self, step: int, *, loss: float | None = None, lr: float | None = None) -> bool:
+        """Publish this iteration's record if it was sampled; return whether it was."""
+        if not self._pending:
+            return False
+        torch = self._torch
+        acts = self._pending
+        self._pending = {}
+        self._sampling = False
+        grads: dict[str, Any] = {}
+        for name, module in self._owners.items():
+            own = [p for p in module.parameters(recurse=False) if p.grad is not None]
+            if own:
+                grads[name] = _grad_norm(torch, own)
+        names = list(acts)
+        flat = _to_host(torch, [*acts.values(), *grads.values()])
+        width = 7 + self.bins
+        layers: dict[str, dict[str, Any]] = {}
+        for i, name in enumerate(names):
+            v = flat[i * width : (i + 1) * width]
+            layers[name] = {
+                "mean": v[0],
+                "std": v[1],
+                "absmax": v[2],
+                "zero": v[3],
+                "min": v[4],
+                "max": v[5],
+                "dead": v[6],
+                "hist": v[7:],
+                "grad": None,
+            }
+        for j, name in enumerate(grads):
+            if name in layers:
+                layers[name]["grad"] = flat[len(names) * width + j]
+        self.records += 1
+        self.topic.publish_threadsafe(
+            {"step": int(step), "loss": loss, "lr": lr, "layers": layers, "bins": self.bins}
+        )
+        return True
+
+    def remove(self) -> None:
+        """Detach every hook. Safe to call twice."""
+        for handle in self._handles:
+            handle.remove()
+        self._handles = []
+        self._pending = {}
+
+    def __enter__(self) -> TrainingProbe:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.remove()
