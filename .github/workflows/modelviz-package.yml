@@ -1,0 +1,58 @@
+name: indah-modelviz package
+
+# ADR-0056: packages/modelviz is its own distribution (depends on indah only, never torch). This
+# job builds its wheel, checks what ships in it, installs it beside the repo's indah in a clean
+# environment and boots an app that uses it. Nothing is published from here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "packages/modelviz/**"
+      - "tests/unit/test_modelviz_package.py"
+      - ".github/workflows/modelviz-package.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: modelviz-package-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Build both wheels
+        run: |
+          uv build --wheel --out-dir dist-core .
+          uv build --wheel --out-dir dist-mv packages/modelviz
+      - name: The wheel ships the module and the package, and nothing else
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob("dist-mv/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          assert "indah_modelviz/layer_stack.js" in names and "indah_modelviz/__init__.py" in names, names
+          assert not any(n.startswith(("tests", "indah/")) for n in names), names
+          meta = [n for n in names if n.endswith("METADATA")][0]
+          requires = [l for l in zipfile.ZipFile(wheel).read(meta).decode().splitlines() if l.startswith("Requires-Dist")]
+          assert requires == ["Requires-Dist: indah>=0.19.0"], requires
+          PY
+      - name: Install into a clean environment and boot an app
+        run: |
+          uv venv --python 3.12 /tmp/mv-env
+          uv pip install --python /tmp/mv-env/bin/python dist-core/*.whl dist-mv/*.whl
+          /tmp/mv-env/bin/python - <<'PY'
+          import sys
+          import indah, indah_modelviz
+          assert "torch" not in sys.modules
+          indah_modelviz.register()
+          app = indah.create_app(session_factory=lambda ctx: indah.Session(indah_modelviz.LayerStack(
+              [{"name": "conv1", "kind": "conv", "c": 8, "h": 28, "w": 28}])))
+          print("ok", type(app).__name__)
+          PY

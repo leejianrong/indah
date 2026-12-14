@@ -46,6 +46,8 @@ Layout:
   feature with its source, plus the full apps and a playground (read `docs/STUDIO.md`; a new public
   name needs a page, enforced by `tests/unit/test_studio_coverage.py`);
   `docs/DEV-DOCKER.md` the Docker/Traefik flow
+- `packages/modelviz` the separate distribution `indah-modelviz` (browser-side model views through the
+  component bridge; depends on `indah` only, own CI job; ADR-0056)
 - `tests/unit`, `tests/integration` (fast layer, no infra), `tests/e2e` (heavy)
 - `docs/` PLAN, SLICES, QUESTIONS, RELEASING, `protocol.md` (the public wire
   contract), and `docs/adr/` for decisions (engineering docs, not the published site)

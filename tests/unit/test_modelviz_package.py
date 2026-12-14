@@ -1,0 +1,98 @@
+"""The indah-modelviz distribution (ADR-0056, IND-314): its Python side, against the repo's indah.
+
+The package lives in packages/modelviz and is its own wheel. Here it is imported from the source
+tree, so the fast gate covers it without installing it; the CI job builds and installs the wheel.
+"""
+
+import ast
+import sys
+from pathlib import Path
+
+import pytest
+
+PKG = Path(__file__).resolve().parents[2] / "packages" / "modelviz"
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.skipif(not PKG.is_dir(), reason="packages/ is not in this tree (an sdist)"),
+]
+
+
+@pytest.fixture
+def mv(monkeypatch):
+    monkeypatch.syspath_prepend(str(PKG / "src"))
+    sys.modules.pop("indah_modelviz", None)
+    import indah_modelviz
+
+    from indah.custom import _REGISTRY, clear_registry
+
+    saved = dict(_REGISTRY)
+    clear_registry()
+    yield indah_modelviz
+    clear_registry()
+    _REGISTRY.update(saved)
+    sys.modules.pop("indah_modelviz", None)
+
+
+def slab(**kw):
+    return {"name": "conv1", "kind": "conv", "c": 8, "h": 28, "w": 28, **kw}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib is 3.11+; other jobs cover it")
+def test_distribution_depends_on_indah_only_and_never_imports_torch():
+    import tomllib
+
+    meta = tomllib.loads((PKG / "pyproject.toml").read_text())["project"]
+    assert [d.split(">")[0] for d in meta["dependencies"]] == ["indah"]
+    for path in (PKG / "src" / "indah_modelviz").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            assert not any(n.split(".")[0] == "torch" for n in names), path
+
+
+def test_register_adds_the_module_once_and_is_repeatable(mv):
+    from indah.custom import _REGISTRY
+
+    mv.register()
+    mv.register()
+    reg = _REGISTRY[mv.LAYER_STACK_TYPE]
+    assert reg.forward == ("select",) and reg.fallback == "summary" and reg.module
+    assert len(_REGISTRY) == 1
+
+
+def test_validate_slabs_refuses_hostile_input(mv):
+    assert mv.validate_slabs([slab()])[0]["name"] == "conv1"
+    for bad in (
+        [],
+        "conv",
+        [slab()] * 257,
+        [{**slab(), "extra": 1}],
+        [slab(name="x" * 81)],
+        [slab(name=3)],
+        [slab(kind="<script>")],
+        [slab(c=0)],
+        [slab(h=True)],
+        [slab(w=1.5)],
+        [slab(c=100_001)],
+    ):
+        with pytest.raises(ValueError):
+            mv.validate_slabs(bad)
+
+
+def test_layer_stack_select_ignores_what_is_not_a_slab(mv):
+    from indah.reactive import Signal
+
+    mv.register()
+    chosen, calls = Signal(None), []
+    node = mv.LayerStack(
+        [slab(), slab(name="pool1", kind="pool")], selected=chosen, on_select=calls.append
+    )
+    pick = node._handlers["select"]
+    for junk in (None, {}, {"index": "1"}, {"index": -1}, {"index": 2}, {"index": True}, [1]):
+        pick(junk)
+    assert chosen.value is None and calls == []
+    pick({"index": 1})
+    assert chosen.value == 1 and calls == [1]
