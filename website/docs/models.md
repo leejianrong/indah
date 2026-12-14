@@ -50,7 +50,7 @@ loss.backward()
 probe.step(step, loss=loss.item(), lr=opt.param_groups[0]["lr"])
 ```
 
-It publishes to `probe.topic` from any thread, so training can run in a worker. In the page, hold it with `records = ctx.tail(probe.topic)` and draw it with `modelviz.TrainingView(records, layers=[...])`. The page below feeds the same view an invented run.
+It publishes to `probe.topic` from any thread, so training can run in a worker. In the page, hold it with `records = ctx.tail(probe.topic)` and draw it with `modelviz.TrainingView(records, layers=[...])`. `modelviz.HistogramView(records, selected=sel)` adds a layer's activation histogram and a timeline to scrub back through the last sampled steps; share `sel` with `ModelView(info, selected=sel)` and a click on the architecture picks the layer. The timeline has a fixed set of points ("latest", "1 back", ...), because a `Timeline` cannot grow as records arrive. The page below feeds both an invented run.
 
 <indah-live page="models/training"></indah-live>
 
