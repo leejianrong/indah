@@ -13,6 +13,7 @@ from typing import Any
 __all__ = [
     "LAYER_STACK_TYPE",
     "LayerStack",
+    "PatchView",
     "TraceStack",
     "TraceTextures",
     "register",
@@ -21,6 +22,9 @@ __all__ = [
 ]
 
 LAYER_STACK_TYPE = "layer-stack"
+PATCH_VIEW_TYPE = "patch-view"
+MAX_PICTURE_BYTES = 8_000_000
+MAX_GRID = 16  # patches along a side: 16 x 16 = 256 tokens (plus the class token)
 MAX_SLABS = 256
 MAX_DIM = 100_000
 TEXTURE_MAX = 32  # textured slabs per stack: the session keeps 64 served files
@@ -31,10 +35,16 @@ def register() -> None:
     """Register the module components with indah. Safe to call again."""
     import indah
 
-    source = resources.files("indah_modelviz").joinpath("layer_stack.js").read_bytes()
+    files = resources.files("indah_modelviz")
     indah.register_component(
         LAYER_STACK_TYPE,
-        module=source,
+        module=files.joinpath("layer_stack.js").read_bytes(),
+        events=["select"],
+        fallback="summary",
+    )
+    indah.register_component(
+        PATCH_VIEW_TYPE,
+        module=files.joinpath("patch_view.js").read_bytes(),
         events=["select"],
         fallback="summary",
     )
@@ -228,6 +238,92 @@ def TraceStack(trace: Any, *, selected: Any = None, channel: int = 0, sweep: boo
     stack = LayerStack(slabs, selected=selected, textures=textures, sweep=sweep)
     top = computed(lambda: max(1, textures.channels) - 1)
     return Column([stack, Slider(chosen, min=0, max=lambda: top.value, step=1, label="Channel")])
+
+
+def _picture_type(data: Any) -> str:
+    """The media type of PNG or JPEG bytes (checked by their first bytes), else a ValueError."""
+    if not isinstance(data, (bytes, bytearray)) or not 8 <= len(data) <= MAX_PICTURE_BYTES:
+        raise ValueError(f"a picture is PNG or JPEG bytes of at most {MAX_PICTURE_BYTES} bytes")
+    if bytes(data[:8]) == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if bytes(data[:3]) == b"\xff\xd8\xff":
+        return "image/jpeg"
+    raise ValueError("a picture must be a PNG or a JPEG")
+
+
+def PatchView(
+    picture: Any,
+    *,
+    grid: tuple[int, int] = (14, 14),
+    patch_px: int = 16,
+    dim: int = 768,
+    selected: Any = None,
+    on_select: Callable[[int], Any] | None = None,
+) -> Any:
+    """A picture cut into patches and turned into a strip of tokens, as a vision transformer does.
+
+    ``picture`` is PNG or JPEG bytes (or a ``Signal`` of them): the picture the model saw, which
+    your code already checked. ``grid`` is the number of patches down and across (14 by 14 for a
+    ViT-B/16 on 224 by 224 pixels; at most 16 by 16), ``patch_px`` the patch size in the model's
+    pixels and ``dim`` the token width, both only for the captions. The picture is stretched to
+    the grid, as the model's resize does. Play drops the patches into the token strip one by one
+    (a jump to the end with ``prefers-reduced-motion``), each token is coloured by its patch, the
+    class token comes first and the numbers are the position indices. Click a patch or a token, or
+    use the arrow keys on the picture, to select it: ``selected`` (a ``Signal``) gets the token
+    index (0 is the class token, patch ``p`` is token ``p + 1``) and ``on_select`` is called with
+    it. Nothing is sent to the server while Play runs. ``register()`` must have run."""
+    import indah
+    from indah.reactive import computed
+
+    rows, cols = grid
+    for name, v in (("rows", rows), ("cols", cols)):
+        if type(v) is not int or not 1 <= v <= MAX_GRID:
+            raise ValueError(f"grid {name} must be an integer from 1 to {MAX_GRID}")
+    for name, v in (("patch_px", patch_px), ("dim", dim)):
+        if type(v) is not int or not 1 <= v <= MAX_DIM:
+            raise ValueError(f"{name} must be an integer from 1 to {MAX_DIM}")
+    tokens = rows * cols + 1
+    if not hasattr(picture, "value"):
+        _picture_type(picture)  # a fixed picture is checked now; a Signal's value, when it changes
+
+    def pick(detail: Any) -> None:
+        index = detail.get("index") if isinstance(detail, dict) else None
+        if type(index) is not int or not 0 <= index < tokens:
+            return  # a viewer can post anything to the event route: ignore what is not a token
+        if selected is not None:
+            selected.set(index)
+        if on_select is not None:
+            on_select(index)
+
+    props: dict[str, Any] = {
+        "grid": [rows, cols],
+        "patch_px": patch_px,
+        "dim": dim,
+        "summary": f"A picture cut into {rows} by {cols} patches, {tokens} tokens in all",
+        "on_select": pick,
+    }
+    if selected is not None:
+        props["selected"] = selected
+    node = indah.custom(PATCH_VIEW_TYPE, **props)
+    served: dict[str, Any] = {}
+
+    def url() -> str:
+        session = node.session  # known once wired; reading it makes this follow the wiring
+        data = _read(picture)
+        try:
+            media = _picture_type(data)
+        except ValueError:
+            return ""  # not a picture: show nothing, and do not break the code that set it
+        if session is None:
+            return ""
+        key = (id(session), hash(bytes(data)))
+        if served.get("key") != key:
+            served["key"] = key
+            served["url"] = session.serve_file(bytes(data), filename="picture", media_type=media)
+        return served["url"]
+
+    node._bindings["picture"] = computed(url)
+    return node
 
 
 def _read(value: Any) -> Any:

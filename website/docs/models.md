@@ -92,6 +92,8 @@ view = indah_modelviz.TraceStack(trace(model, x))  # a Trace, or a Signal of one
 
 Press **Play** to sweep the input through the network, drag the scrubber to stop on a layer, click a slab (or use the arrow keys) to select it, and move the **Channel** slider to change which channel the faces show. The sweep runs in the browser and sends nothing while it plays; with `prefers-reduced-motion` Play jumps to the end and the scrubber still steps through the layers. A collapsible list of the same layers is the text alternative. It is a single same-origin script served through indah's component bridge, so it runs under `csp="strict"`, and it is only the package you install: nothing is added to indah itself.
 
+`PatchView(picture_bytes, grid=(14, 14))` from the same package shows how a vision transformer reads a picture: the picture cut into patches, a strip of tokens (the class token first, then one per patch, coloured by its patch and numbered by position), and a caption of what a patch becomes. **Play** drops the tokens into the strip; click a patch or a token, or use the arrow keys, to select it (`selected` gets the token index, 0 for the class token). Like the sweep it runs in the browser and sends nothing, and `prefers-reduced-motion` turns Play into a jump to the end. The picture must be PNG or JPEG bytes your code already checked.
+
 `examples/trace_cnn_slabs.py` is a complete app: upload a picture and watch it sweep through a small CNN. The Studio has the same page (Models, "A picture through the layers") when you run it locally; the docs' browser runtime cannot install the package, so there is no live embed here.
 
 ### Try it on your own pictures and digits

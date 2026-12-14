@@ -60,7 +60,7 @@ def test_register_adds_the_module_once_and_is_repeatable(mv):
     mv.register()
     reg = _REGISTRY[mv.LAYER_STACK_TYPE]
     assert reg.forward == ("select",) and reg.fallback == "summary" and reg.module
-    assert len(_REGISTRY) == 1
+    assert set(_REGISTRY) == {mv.LAYER_STACK_TYPE, mv.PATCH_VIEW_TYPE}
 
 
 def test_validate_slabs_refuses_hostile_input(mv):
@@ -194,3 +194,62 @@ def test_trace_stack_follows_a_signal_of_traces(mv):
     sig.set(t.sample_trace())  # another trace, other layers: the same component updates
     assert node.reactive_props()["slabs"]() != first
     assert len(node.reactive_props()["textures"]()) == len(node.reactive_props()["slabs"]())
+
+
+def png_bytes(w=8, h=8):
+    from indah.modelviz import png_gray
+
+    return png_gray(w, h, bytes(range(w * h)))
+
+
+def test_picture_type_reads_the_first_bytes_and_refuses_the_rest(mv):
+    assert mv._picture_type(png_bytes()) == "image/png"
+    assert mv._picture_type(b"\xff\xd8\xff\xe0" + bytes(20)) == "image/jpeg"
+    for bad in (b"", b"GIF89a....", b"<svg onload=alert(1)>", "text", None, bytes(8_000_001)):
+        with pytest.raises(ValueError):
+            mv._picture_type(bad)
+
+
+def test_patch_view_checks_its_arguments_and_ignores_events_that_are_not_tokens(mv):
+    from indah.reactive import Signal
+
+    mv.register()
+    chosen, calls = Signal(None), []
+    node = mv.PatchView(png_bytes(), grid=(2, 3), selected=chosen, on_select=calls.append)
+    pick = node._handlers["select"]
+    for junk in (None, {}, {"index": "1"}, {"index": -1}, {"index": 7}, {"index": True}, [1]):
+        pick(junk)
+    assert chosen.value is None and calls == []
+    pick({"index": 6})  # 2 x 3 patches + the class token: 0..6
+    assert chosen.value == 6 and calls == [6]
+    props = node.static_props()
+    assert (
+        props["grid"] == [2, 3]
+        and "7 tokens" in props["summary"]
+        or "7 tokens in all" in props["summary"]
+    )
+    for bad in ((0, 4), (17, 4), (4, True), (3,), "ab"):
+        with pytest.raises((ValueError, TypeError)):
+            mv.PatchView(png_bytes(), grid=bad)
+    with pytest.raises(ValueError):
+        mv.PatchView(png_bytes(), dim=0)
+
+
+def test_patch_view_serves_the_picture_through_the_session_once(mv):
+    from indah import Session
+    from indah.reactive import Signal
+    from indah.session import walk
+
+    mv.register()
+    first, second = png_bytes(8, 8), png_bytes(16, 16)
+    picture = Signal(first)
+    session = Session(mv.PatchView(picture, grid=(2, 2)))
+    node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.PATCH_VIEW_TYPE)
+    url = node.reactive_props()["picture"]()
+    assert url.startswith("api/file/") and node.reactive_props()["picture"]() == url
+    picture.set(second)
+    assert node.reactive_props()["picture"]() != url  # a new picture: a new file
+    picture.set(b"not a picture at all")  # refused, not served, and the setter does not raise
+    assert node.reactive_props()["picture"]() == ""
+    with pytest.raises(ValueError):
+        mv.PatchView(b"not a picture at all")  # a fixed one is refused up front

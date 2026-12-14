@@ -83,3 +83,37 @@ ATTENTION = '{"format":"indah.attention","version":1,"tokens":["The","cat","sat"
 
 
 RESIDUAL = '{"format":"indah.modelinfo","version":1,"root":{"name":"","type":"Tiny","params":1514,"trainable":1514,"param_shapes":{},"children":[{"name":"stem","type":"Conv2d","params":224,"trainable":224,"param_shapes":{"weight":[8,3,3,3],"bias":[8]},"children":[],"call":0,"in_shapes":[[1,3,32,32]],"out_shapes":[[1,8,32,32]]},{"name":"block","type":"Block","params":1200,"trainable":1200,"param_shapes":{},"children":[{"name":"block.conv1","type":"Conv2d","params":584,"trainable":584,"param_shapes":{"weight":[8,8,3,3],"bias":[8]},"children":[],"call":1,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,32,32]]},{"name":"block.bn1","type":"BatchNorm2d","params":16,"trainable":16,"param_shapes":{"weight":[8],"bias":[8]},"children":[],"call":2,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,32,32]]},{"name":"block.conv2","type":"Conv2d","params":584,"trainable":584,"param_shapes":{"weight":[8,8,3,3],"bias":[8]},"children":[],"call":4,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,32,32]]},{"name":"block.bn2","type":"BatchNorm2d","params":16,"trainable":16,"param_shapes":{"weight":[8],"bias":[8]},"children":[],"call":5,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,32,32]]},{"name":"block.act","type":"ReLU","params":0,"trainable":0,"param_shapes":{},"children":[],"call":3,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,32,32]]}],"call":6,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,32,32]]},{"name":"pool","type":"AdaptiveAvgPool2d","params":0,"trainable":0,"param_shapes":{},"children":[],"call":7,"in_shapes":[[1,8,32,32]],"out_shapes":[[1,8,1,1]]},{"name":"fc","type":"Linear","params":90,"trainable":90,"param_shapes":{"weight":[10,8],"bias":[10]},"children":[],"call":8,"in_shapes":[[1,8]],"out_shapes":[[1,10]]}],"call":9,"in_shapes":[[1,3,32,32]],"out_shapes":[[1,10]]},"flow":{"nodes":[{"op":"placeholder","name":"x","target":"x"},{"op":"call_module","name":"stem","target":"stem"},{"op":"call_module","name":"block_conv1","target":"block.conv1"},{"op":"call_module","name":"block_bn1","target":"block.bn1"},{"op":"call_module","name":"block_act","target":"block.act"},{"op":"call_module","name":"block_conv2","target":"block.conv2"},{"op":"call_module","name":"block_bn2","target":"block.bn2"},{"op":"call_function","name":"add","target":"add"},{"op":"call_module","name":"block_act_1","target":"block.act"},{"op":"call_module","name":"pool","target":"pool"},{"op":"call_function","name":"flatten","target":"flatten"},{"op":"call_module","name":"fc","target":"fc"},{"op":"output","name":"output","target":"output"}],"edges":[[0,1],[1,2],[2,3],[3,4],[4,5],[5,6],[6,7],[1,7],[7,8],[8,9],[9,10],[10,11],[11,12]]}}'
+
+
+def sample_picture(side: int = 112) -> bytes:
+    """A small invented picture (a sun over a hill) as PNG bytes, drawn with struct and zlib."""
+    import struct
+    import zlib
+
+    rows = []
+    for y in range(side):
+        row = bytearray(b"\x00")
+        for x in range(side):
+            sun = (x - side * 0.7) ** 2 + (y - side * 0.3) ** 2 < (side * 0.14) ** 2
+            hill = y > side * 0.62 + 10 * ((x / side - 0.4) ** 2) * 6
+            if sun:
+                rgb = (255, 214, 64)
+            elif hill:
+                rgb = (40 + y // 4, 120 + x // 6, 60)
+            else:
+                rgb = (90 + y, 150 + y // 2, 235 - y // 3)
+            row += bytes(min(255, max(0, v)) for v in rgb)
+        rows.append(bytes(row))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(b"".join(rows)))
+        + chunk(b"IEND", b"")
+    )
