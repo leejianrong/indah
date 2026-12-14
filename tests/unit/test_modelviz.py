@@ -1325,3 +1325,40 @@ def test_attention_map_handles_many_tokens_and_hostile_labels():
     view = modelviz.AttentionMap(attn)  # more than 64 tokens: no row labels, no error
     assert "row_labels" not in view.children[0].static_props() or not view.children[0]._row_labels
     assert "<script>" in view.children[4]._source.value  # plain text, the Text component escapes
+
+
+@pytest.mark.unit
+def test_attention_arcs_columns_ids_and_strength():
+    from indah.components import Graph
+
+    attn = sample_attention()
+    nodes, edges = modelviz.attention_arcs(attn.tokens, attn.matrix(0, 0))
+    Graph(nodes, edges, layout="given")  # a real Graph accepts the ids and positions
+    assert [n["id"] for n in nodes] == [f"q{i}" for i in range(4)] + [f"k{i}" for i in range(4)]
+    assert {n["x"] for n in nodes[:4]} == {0} and {n["x"] for n in nodes[4:]} == {
+        modelviz.ARC_X_GAP
+    }
+    assert [e["id"] for e in edges] == ["a0_0", "a1_0", "a2_1", "a3_2"]  # previous-token head
+    assert all(e["width"] == 4.0 and e["opacity"] == 0.95 for e in edges)
+    faint = [[10, 245], [0, 255]]  # 10/255 is above the floor, 245/255 dominates
+    _, edges = modelviz.attention_arcs(["a", "b"], faint, per_query=1)
+    assert [e["id"] for e in edges] == ["a0_1", "a1_1"]
+    _, edges = modelviz.attention_arcs(["a", "b"], [[5, 5], [0, 0]])
+    assert edges == []  # below 4 percent: no lines
+
+
+@pytest.mark.unit
+def test_attention_arcs_click_keeps_only_that_token_and_sliders_redraw():
+    view = modelviz.AttentionArcs(sample_attention())
+    graph, layer, head = view.children
+    props = graph.reactive_props()
+    assert props["highlight"]() == {"nodes": [], "edges": []}  # nothing picked yet
+    graph._selected.value = "q2"
+    assert props["highlight"]() == {"nodes": ["k1", "q2"], "edges": ["a2_1"]}
+    graph._selected.value = "k0"  # a key token: every line into it
+    assert props["highlight"]()["edges"] == ["a0_0", "a1_0"]
+    head._value.value = 1
+    assert props["highlight"]()["edges"] == ["a0_0", "a1_0", "a2_0", "a3_0"]
+    with pytest.raises(ValueError):
+        graph._selected.value = "q99"  # the Graph refuses ids it does not have
+        props["selected"]()

@@ -1964,3 +1964,98 @@ def AttentionMap(attn: AttentionTrace, *, layer: int = 0, head: int = 0, token: 
             c.DataFrame(links, label="Strongest links"),
         ]
     )
+
+
+# ---- AttentionArcs: the bertviz head view, built from Graph (ADR-0056, IND-312) ----------------
+
+ARC_MIN_WEIGHT = 0.04
+ARC_PER_QUERY = 4
+ARC_Y_GAP = 24
+ARC_X_GAP = 240
+
+
+def attention_arcs(
+    tokens: list[str], matrix: list[list[int]], per_query: int = ARC_PER_QUERY
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(nodes, edges)`` for ``Graph(layout="given")``: the query tokens in a left column, the
+    tokens they attend to in a right column, and a line per strong link whose width and opacity
+    follow the weight. Each query keeps its ``per_query`` strongest links above 4 percent. Ids are
+    ``q<i>``, ``k<j>`` and ``a<i>_<j>``."""
+    n = len(tokens)
+    top = -(n - 1) * ARC_Y_GAP / 2
+    nodes = [
+        {"id": f"{side}{i}", "label": tokens[i], "size": 6, "color": colour,
+         "x": x, "y": top + i * ARC_Y_GAP, "group": "query" if side == "q" else "attended"}
+        for side, x, colour in (("q", 0, "#4f46e5"), ("k", ARC_X_GAP, "#6b7280"))
+        for i in range(n)
+    ]  # fmt: skip
+    edges = []
+    for i, row in enumerate(matrix):
+        for j in sorted(sorted(range(n), key=lambda j: (-row[j], j))[:per_query]):
+            weight = row[j] / 255
+            if weight < ARC_MIN_WEIGHT:
+                continue
+            edges.append(
+                {
+                    "id": f"a{i}_{j}",
+                    "source": f"q{i}",
+                    "target": f"k{j}",
+                    "color": "#4f46e5",
+                    "width": round(0.5 + 3.5 * weight, 2),
+                    "opacity": round(0.15 + 0.8 * weight, 2),
+                }
+            )
+    return nodes, edges
+
+
+def AttentionArcs(attn: AttentionTrace, *, layer: int = 0, head: int = 0, height: int = 0) -> Any:
+    """Token-to-token attention as lines between two columns of tokens (the head view of bertviz).
+
+    Click a token on the left to keep only the lines from it, or one on the right to keep only the
+    lines into it. Sliders choose the layer and head. Built from ``Graph``, so it needs no extra
+    script and follows the app's theme; the table in ``AttentionMap`` is the text alternative."""
+    from . import components as c
+    from .reactive import Signal, computed
+
+    layers, n = attn.layers, len(attn.tokens)
+    layer_sig = Signal(max(0, min(layer, len(layers) - 1)))
+    head_sig = Signal(max(0, head))
+    picked = Signal(None)  # a node id once a token is clicked (Graph checks it is a real node)
+
+    def at_layer() -> int:
+        return max(0, min(int(layer_sig.value), len(layers) - 1))
+
+    def at_head() -> int:
+        return max(0, min(int(head_sig.value), layers[at_layer()]["heads"] - 1))
+
+    built = computed(lambda: attention_arcs(attn.tokens, attn.matrix(at_layer(), at_head())))
+
+    def highlight() -> dict[str, list[str]] | None:
+        who = picked.value
+        if not isinstance(who, str) or who[:1] not in ("q", "k"):
+            return None
+        want = (lambda e: e["source"] == who) if who[0] == "q" else (lambda e: e["target"] == who)
+        edges = [e for e in built.value[1] if want(e)]
+        ends = {who} | {e["source"] for e in edges} | {e["target"] for e in edges}
+        return {"nodes": sorted(ends), "edges": [e["id"] for e in edges]}
+
+    return c.Column(
+        [
+            c.Graph(
+                lambda: built.value[0],
+                lambda: built.value[1],
+                layout="given",
+                directed=False,
+                update="keep",
+                legend=False,
+                height=height or max(200, n * ARC_Y_GAP + 60),
+                selected=picked,
+                highlight=highlight,
+                label="Attention between tokens",
+            ),
+            c.Slider(layer_sig, min=0, max=len(layers) - 1, step=1, label="Layer"),
+            c.Slider(
+                head_sig, min=0, max=lambda: layers[at_layer()]["heads"] - 1, step=1, label="Head"
+            ),
+        ]
+    )
