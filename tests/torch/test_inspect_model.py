@@ -1,4 +1,4 @@
-"""inspect_model against real torch modules, built from config with random weights (no downloads)."""
+"""inspect_model against real torch modules, config-built with random weights."""
 
 import pytest
 
