@@ -698,3 +698,177 @@ def test_model_view_can_share_its_selection():
 def test_histogram_bin_labels_stay_unique():
     assert modelviz._bin_edges(0.0, 4.0, 4) == ["0", "1", "2", "3"]
     assert modelviz._bin_edges(1.0, 1.0, 3) == ["0: 1", "1: 1", "2: 1"]
+
+
+# ---- Trace, with the tensor maths replaced by fakes (the real maths: tests/torch) ----------
+
+
+class Out(Tensor):
+    def detach(self):
+        return self
+
+
+def trace_model():
+    a = ProbeMod({"w": FakeParam(2, 2)})
+    b = ProbeMod({"w": FakeParam(2, 2)})
+    a._out = lambda x: Out(1, 2, 2, 2)
+    b._out = lambda x: Out(1, 3)
+    return ProbeMod(children={"a": a, "b": b})
+
+
+@pytest.fixture
+def trace_env(monkeypatch):
+    transfers = []
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(no_grad=contextlib.nullcontext))
+
+    def reduce(torch, out, max_channels, max_side, max_values):
+        if len(out.shape) == 4:
+            return "map", (2, 2, 2), "device-map"
+        return "vector", (3,), "device-vec"
+
+    def to_host(torch, tensors):
+        transfers.append(list(tensors))
+        if tensors == ["device-map"]:
+            return [0.0, 1.0, 0.5, 0.25, 0, 64, 128, 255, 300, -5, 7, 9]  # 8 payload bytes
+        return [0.0, 1.0, 0.5, float("nan"), 0.1, 0.2, 0.3]
+
+    monkeypatch.setattr(modelviz, "_reduce", reduce)
+    monkeypatch.setattr(modelviz, "_to_host", to_host)
+    return transfers
+
+
+@pytest.mark.unit
+def test_trace_captures_each_leaf_once_with_one_transfer_per_layer(trace_env):
+    model = trace_model()
+    model.training = True
+    t = modelviz.trace(model, Out(1, 3), max_channels=8)
+    assert [layer["name"] for layer in t.layers] == ["a", "b"]
+    assert len(trace_env) == 2  # one host transfer per layer, never one per value
+    a, b = t.layers
+    assert (a["kind"], a["shape"], a["min"], a["max"]) == ("map", [1, 2, 2, 2], 0.0, 1.0)
+    assert t.tile_bytes(0) == bytes([0, 64, 128, 255, 255, 0, 7, 9])  # values clamped to a byte
+    assert (b["kind"], b["values"], b["std"]) == ("vector", [0.1, 0.2, 0.3], 0.0)  # nan -> 0
+    assert t.input_shape == [1, 3]
+    assert model.training is True and all(m._hooks == [] for m in model.modules())
+
+
+@pytest.mark.unit
+def test_trace_removes_hooks_and_restores_training_on_error(trace_env):
+    model = trace_model()
+    model._children["a"].training = False
+    model._children["b"]._out = lambda x: (_ for _ in ()).throw(RuntimeError("bad input"))
+    with pytest.raises(RuntimeError):
+        modelviz.trace(model, Out(1, 3))
+    assert all(m._hooks == [] for m in model.modules())
+    assert [m.training for m in model.modules()] == [True, False, True]
+
+
+@pytest.mark.unit
+def test_trace_uses_preprocess_and_checks_ceilings(trace_env):
+    model = trace_model()
+    seen = []
+    t = modelviz.trace(model, "raw", preprocess=lambda raw: seen.append(raw) or Out(2, 3))
+    assert seen == ["raw"] and t.input_shape == [2, 3]
+    for kwargs in (
+        {"max_channels": 0},
+        {"max_channels": 129},
+        {"max_side": 129},
+        {"max_values": 0},
+    ):
+        with pytest.raises(ValueError):
+            modelviz.trace(model, Out(1, 3), **kwargs)
+
+
+def sample_trace():
+    layers = [
+        {
+            "name": "<script>&",
+            "kind": "map",
+            "shape": [1, 1, 2, 2],
+            "min": 0.0,
+            "max": 1.0,
+            "mean": 0.5,
+            "std": 0.1,
+            "tiles": {"c": 1, "h": 2, "w": 2, "data": "AECA/w=="},
+            "values": None,
+        },
+        {
+            "name": "fc",
+            "kind": "vector",
+            "shape": [1, 3],
+            "min": 0.0,
+            "max": 1.0,
+            "mean": 0.5,
+            "std": 0.1,
+            "tiles": None,
+            "values": [0.1, 0.2, 0.3],
+        },
+    ]
+    return modelviz.Trace([1, 1, 2, 2], layers)
+
+
+@pytest.mark.unit
+def test_trace_json_round_trip_and_hostile_names():
+    t = sample_trace()
+    again = modelviz.Trace.from_json(t.to_json())
+    assert again.layers == t.layers and again.layers[0]["name"] == "<script>&"
+    assert len(again.tile_bytes(0)) == 4 and again.tile_bytes(1) == b""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["layers"][0].update(kind="pie"),
+        lambda d: d["layers"][0].update(name="x" * 201),
+        lambda d: d["layers"][0].update(min=float("inf")),
+        lambda d: d["layers"][0].update(extra=1),
+        lambda d: d["layers"][0]["tiles"].update(data="not base64!"),
+        lambda d: d["layers"][0]["tiles"].update(data="AAAA"),  # 3 bytes, not c*h*w = 4
+        lambda d: d["layers"][0]["tiles"].update(c=129),
+        lambda d: d["layers"][0].update(tiles=None),
+        lambda d: d["layers"][1].update(values=[0.1] * 257),
+        lambda d: d["layers"][1].update(values=None),
+        lambda d: d.update(version=2),
+        lambda d: d.update(more=1),
+        lambda d: d.update(layers="no"),
+    ],
+)
+def test_trace_from_json_rejects_bad_documents(mutate):
+    doc = json.loads(sample_trace().to_json())
+    mutate(doc)
+    with pytest.raises(ValueError):
+        modelviz.Trace.from_json(json.dumps(doc, allow_nan=True))
+
+
+@pytest.mark.unit
+def test_trace_limits(monkeypatch):
+    with pytest.raises(ValueError, match="larger"):
+        modelviz.Trace.from_json("x" * (modelviz.TRACE_MAX_JSON_BYTES + 1))
+    monkeypatch.setattr(modelviz, "TRACE_MAX_LAYERS", 1)
+    with pytest.raises(ValueError, match="at most 1 layers"):
+        modelviz.Trace([1], sample_trace().layers)
+    assert modelviz._evenly(5, 10) == [0, 1, 2, 3, 4]
+    assert modelviz._evenly(100, 4) == [0, 33, 66, 99]
+
+
+@pytest.mark.unit
+def test_atrace_runs_off_the_loop_one_at_a_time(monkeypatch):
+    import asyncio
+    import time
+
+    monkeypatch.setattr(modelviz, "TRACE_QUEUE_SECONDS", 0.05)
+    monkeypatch.setattr(modelviz, "trace", lambda *a, **k: time.sleep(0.3) or sample_trace())
+    modelviz.set_trace_limit(1)
+
+    async def go():
+        return await asyncio.gather(
+            modelviz.atrace(None, None), modelviz.atrace(None, None), return_exceptions=True
+        )
+
+    results = asyncio.run(go())
+    assert sum(isinstance(r, modelviz.Trace) for r in results) == 1
+    assert sum(isinstance(r, modelviz.TraceBusy) for r in results) == 1
+    with pytest.raises(ValueError):
+        modelviz.set_trace_limit(9)
+    modelviz.set_trace_limit(1)
