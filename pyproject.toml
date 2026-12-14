@@ -122,6 +122,7 @@ packages = ["src/indah"]
 exclude = [
     "/examples",
     "/deploy/fly/thumbnails",
+    "/packages",  # indah-modelviz is its own distribution (ADR-0056)
 ]
 
 [tool.pytest.ini_options]
