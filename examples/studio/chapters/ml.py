@@ -7,6 +7,7 @@ from indah import modelviz
 
 from ..core import Chapter, Page
 from ..model_samples import (
+    ATTENTION,
     CNN,
     SYNTHETIC_LAYERS,
     TRACE_CNN,
@@ -144,6 +145,21 @@ def mlp_check(pw) -> None:
     expect(page.get_by_text("3: 16 neurons (16 listed)")).to_be_visible()
 
 
+def attention_page(ctx: indah.Context) -> indah.Component:
+    return modelviz.AttentionMap(modelviz.AttentionTrace.from_json(ATTENTION), token=4)
+
+
+def attention_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.get_by_text("Token 4 (the) looks most at")).to_be_visible()
+    sliders = page.get_by_role("slider")
+    sliders.nth(2).focus()
+    sliders.nth(2).press("ArrowRight")
+    expect(page.get_by_text("Token 5 (mat) looks most at")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -216,6 +232,20 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(56,),
             check=mlp_check,
+        ),
+        Page(
+            slug="attention",
+            title="Attention heads",
+            summary=(
+                "Eight tokens through two layers of four heads (a tiny causal model with a "
+                "different habit per head: the previous word, the first word, itself, the "
+                "nouns). Each column is a query token and shows where it looks; pick the layer, "
+                "head and token, and the table lists the strongest links."
+            ),
+            build=attention_page,
+            docs="models.md",
+            adr=(56,),
+            check=attention_check,
         ),
         Page(
             slug="diagram",

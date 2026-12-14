@@ -1859,3 +1859,108 @@ async def aattention(model: Any, x: Any, **kwargs: Any) -> AttentionTrace:
     return await loop.run_in_executor(
         None, lambda: _run_limited(lambda: attention(model, x, **kwargs))
     )
+
+
+# ---- AttentionMap: heads as heatmaps with a token picker and a table (ADR-0056, IND-311) -------
+
+ATTN_LINKS = 6
+
+
+def attention_is_causal(matrix: list[list[int]]) -> bool:
+    """True when no token attends to a later one (a decoder's mask)."""
+    n = len(matrix)
+    return n > 1 and all(matrix[i][j] == 0 for i in range(n) for j in range(i + 1, n))
+
+
+def attention_links(
+    tokens: list[str], matrix: list[list[int]], query: int, top: int = ATTN_LINKS
+) -> list[dict[str, Any]]:
+    """The tokens ``query`` attends to most, strongest first: ``rank``, ``token``, ``position``
+    and ``weight`` (0 to 1). Zero weights are left out."""
+    row = matrix[query]
+    order = sorted(range(len(row)), key=lambda j: (-row[j], j))[:top]
+    return [
+        {"rank": r + 1, "token": tokens[j], "position": j, "weight": round(row[j] / 255, 3)}
+        for r, j in enumerate(order)
+        if row[j] > 0
+    ]
+
+
+def AttentionMap(attn: AttentionTrace, *, layer: int = 0, head: int = 0, token: int = 0) -> Any:
+    """Attention of one head as a heatmap, with pickers and a table, for an ``AttentionTrace``.
+
+    Each column is a query token and each row a token it may attend to (rows are labelled with the
+    tokens when there are at most 64), so a column shows where that token looks. Sliders choose the
+    layer, the head and the query token (whose column is outlined); a table lists the tokens it
+    attends to most, with their weights, for anyone who cannot read the colours. A decoder's causal
+    mask is noted in the text. Labels are escaped as data, never as markup."""
+    from . import components as c
+    from .reactive import Signal, computed
+
+    layers, n = attn.layers, len(attn.tokens)
+    layer_sig = Signal(max(0, min(layer, len(layers) - 1)))
+    head_sig = Signal(max(0, head))
+    token_sig = Signal(max(0, min(token, n - 1)))
+
+    def at_layer() -> int:
+        return max(0, min(int(layer_sig.value), len(layers) - 1))
+
+    def at_head() -> int:
+        return max(0, min(int(head_sig.value), layers[at_layer()]["heads"] - 1))
+
+    def at_token() -> int:
+        return max(0, min(int(token_sig.value), n - 1))
+
+    matrix = computed(lambda: attn.matrix(at_layer(), at_head()))
+
+    def z() -> list[list[float]]:
+        m = matrix.value  # m[i][j]: token i attends to j -> column i (x), row j (y)
+        return [[round(m[i][j] / 255, 3) for j in range(n)] for i in range(n)]
+
+    def links() -> list[dict[str, Any]]:
+        return attention_links(attn.tokens, matrix.value, at_token())
+
+    def summary() -> str:
+        m = matrix.value
+        causal = " Causal: a token sees only the ones before it." if attention_is_causal(m) else ""
+        found = links()
+        look = ", ".join(f"{x['token']} ({x['weight']:.2f})" for x in found[:3]) or "nothing"
+        name = layers[at_layer()]["name"]
+        return (
+            f"{name[:1].upper()}{name[1:]}, head {at_head()} of {layers[at_layer()]['heads']}. "
+            f"Token {at_token()} ({attn.tokens[at_token()]}) looks most at {look}.{causal}"
+        )
+
+    def mark() -> int:
+        found = links()
+        return found[0]["position"] if found else -1
+
+    return c.Column(
+        [
+            c.Heatmap(
+                z,
+                colormap="magma",
+                zmin=0,
+                zmax=1,
+                origin="top",
+                height=360,
+                title="Attention",
+                x_label="query token",
+                y_label="attended token",
+                row_labels=attn.tokens if n <= 64 else None,
+                mark_x=at_token,
+                mark_y=mark,
+            ),
+            c.Slider(layer_sig, min=0, max=len(layers) - 1, step=1, label="Layer"),
+            c.Slider(
+                head_sig,
+                min=0,
+                max=lambda: layers[at_layer()]["heads"] - 1,
+                step=1,
+                label="Head",
+            ),
+            c.Slider(token_sig, min=0, max=n - 1, step=1, label="Query token"),
+            c.Text(computed(summary), variant="label"),
+            c.DataFrame(links, label="Strongest links"),
+        ]
+    )
