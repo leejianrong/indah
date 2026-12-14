@@ -160,6 +160,22 @@ def attention_check(pw) -> None:
     expect(page.get_by_text("Token 5 (mat) looks most at")).to_be_visible()
 
 
+def arcs(ctx: indah.Context) -> indah.Component:
+    return modelviz.AttentionArcs(modelviz.AttentionTrace.from_json(ATTENTION), head=1)
+
+
+def arcs_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.locator(".graph-canvas")).to_be_visible()
+    slider = page.get_by_role("slider").nth(1)
+    slider.focus()
+    slider.press("ArrowRight")
+    slider.press("ArrowRight")  # the noun head: lines fan out to "cat" and "mat"
+    expect(page.locator(".graph-canvas")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -246,6 +262,19 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(56,),
             check=attention_check,
+        ),
+        Page(
+            slug="attention-arcs",
+            title="Attention between words",
+            summary=(
+                "The same eight tokens as lines: queries on the left, the tokens they look at on "
+                "the right, line width for weight. Click a token to keep only its lines, and "
+                "change the head to see the previous-word, first-word, self and noun habits."
+            ),
+            build=arcs,
+            docs="models.md",
+            adr=(56,),
+            check=arcs_check,
         ),
         Page(
             slug="diagram",

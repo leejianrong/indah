@@ -47,6 +47,10 @@ In your own app, call `await modelviz.atrace(model, x)` from a handler: it runs 
 
 <indah-live page="models/attention"></indah-live>
 
+`AttentionArcs(trace)` draws the same weights as lines between two columns of tokens (the look of bertviz's head view): click a token on the left to keep its lines, or one on the right to keep the lines into it. It is built from `Graph`, so it adds no script to the page and follows the app's theme.
+
+<indah-live page="models/attention-arcs"></indah-live>
+
 ### Try it on your own pictures and digits
 
 Two complete apps in `examples/` do this with torch (your own dependency; the models are built from config, so nothing is downloaded):
