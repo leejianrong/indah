@@ -54,6 +54,21 @@ It publishes to `probe.topic` from any thread, so training can run in a worker. 
 
 <indah-live page="models/training"></indah-live>
 
+### What the probe costs
+
+| When | What runs | Cost |
+|---|---|---|
+| Every step that is not sampled | one yes-or-no check in each hooked layer | negligible |
+| A sampled step (every `every`-th) | about ten small tensor operations per layer on the device, then each layer's gradient norm | a few small kernels per layer |
+| End of a sampled step | one transfer of all the numbers to the host, one dict published | one device sync |
+| Memory | small reduced tensors until `step()`; nothing is kept after it | a few kilobytes per layer |
+
+Raise `every` to sample less often. On a CPU the histogram is the largest part (in a toy run, `torch.histc` took about 10 ms per layer), and a GPU makes it a kernel launch. Records stop after `max_steps`, and `layers=[...]` limits which layers are watched (more than 64 leaf modules asks you to choose).
+
+**A `Topic` is shared by every session.** The probe publishes to one `Topic`, so every open tab shows the same run. That is right for your own notebook. A hosted app with several users needs one model, one probe and one training thread per user, because their runs are different. Never share one probe between users.
+
+The complete app is `examples/train_diagnostics.py`: a small model on synthetic tensors, trained in a worker thread on the CPU in seconds, with nothing to download.
+
 ## Keep a description
 
 `info.to_json()` gives plain JSON, and `ModelInfo.from_json(text)` reads it back. Store it next to your results to show a model later, in a notebook or on a machine with no torch. More than 20,000 modules, a depth over 64, names over 200 characters or a text over 2 MB raise `ValueError`.
