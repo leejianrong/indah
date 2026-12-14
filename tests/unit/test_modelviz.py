@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import json
+import math
 import subprocess
 import sys
 import types
@@ -571,3 +572,63 @@ def test_probe_publishes_from_another_thread_through_the_topic(probe_env):
     t.start()
     t.join()
     assert [r["step"] for r in probe.topic.recent()] == [5]
+
+
+def record(step, layers=("a", "b"), grad=0.1):
+    return {
+        "step": step,
+        "loss": 1.0 / (1 + step),
+        "lr": 0.01,
+        "bins": 4,
+        "layers": {
+            n: {"grad": grad * (i + 1), "dead": 0.25 * i, "std": 1.0 + i, "hist": [1, 2, 3, 4]}
+            for i, n in enumerate(layers)
+        },
+    }
+
+
+@pytest.mark.unit
+def test_training_view_draws_every_record_into_charts_and_heatmaps():
+    from indah.stream import Stream
+
+    stream = Stream([record(0)])
+    view = modelviz.TrainingView(stream, chart_layers=2)
+    loss, lr, grads, g_map, dead, std = view.children
+    assert loss._buffer == [[0, 1.0]] and lr._buffer == [[0, 0.01]]
+    stream.append(record(10), record(20))
+    assert [row[0] for row in loss._buffer] == [0, 10, 20]
+    assert grads._buffer[1] == [10, 0.1, 0.2]  # one line per charted layer
+    assert dead._buffer[1] == [0.0, 0.25] and std._buffer[0] == [1.0, 2.0]
+    assert g_map._buffer[0] == [pytest.approx(-1.0), pytest.approx(math.log10(0.2))]
+    stream.set([record(5)])  # a replace starts over
+    assert [row[0] for row in loss._buffer] == [5]
+
+
+@pytest.mark.unit
+def test_training_view_bounds_steps_layers_and_needs_layers_when_empty():
+    from indah.stream import Stream
+
+    stream = Stream()
+    with pytest.raises(ValueError, match="layers="):
+        modelviz.TrainingView(stream)
+    many = [f"l{i}" for i in range(65)]
+    with pytest.raises(ValueError, match="at most 64"):
+        modelviz.TrainingView(stream, layers=many)
+    view = modelviz.TrainingView(stream, layers=["a", "b"], max_steps=2)
+    stream.append(*[record(i) for i in range(5)])
+    assert len(view.children[0]._buffer) == 2
+    for kwargs in ({"max_steps": 0}, {"chart_layers": 13}):
+        with pytest.raises(ValueError):
+            modelviz.TrainingView(stream, layers=["a"], **kwargs)
+
+
+@pytest.mark.unit
+def test_training_view_tolerates_missing_layers_and_hostile_names():
+    from indah.stream import Stream
+
+    stream = Stream()
+    view = modelviz.TrainingView(stream, layers=["<b>x</b>", "gone"])
+    stream.append(record(0, layers=("<b>x</b>",)), {"not": "a record"})
+    _, _, grads, g_map, dead, _ = view.children
+    assert grads._buffer == [[0, 0.1, None]] and dead._buffer == [[0.0, None]]
+    assert g_map._buffer[0][1] is None

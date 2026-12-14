@@ -6,7 +6,7 @@ import indah
 from indah import modelviz
 
 from ..core import Chapter, Page
-from ..model_samples import CNN, TRANSFORMER_BLOCK
+from ..model_samples import CNN, SYNTHETIC_LAYERS, TRANSFORMER_BLOCK, synthetic_record
 
 
 def architecture(ctx: indah.Context) -> indah.Component:
@@ -59,6 +59,36 @@ def diagram_check(pw) -> None:
     expect(page.get_by_text("0: Conv2d").first).to_be_visible()
 
 
+def training(ctx: indah.Context) -> indah.Component:
+    stream = indah.Stream([synthetic_record(i) for i in range(30)], limit=2000)
+
+    def more() -> None:
+        n = len(stream.value)
+        stream.append(*[synthetic_record(n + i) for i in range(10)])
+
+    return indah.Column(
+        children=[
+            indah.Row(
+                children=[
+                    indah.Button("Train 10 more sampled steps", more),
+                    indah.Text(lambda: f"{len(stream.value)} sampled steps"),
+                ],
+                align="center",
+            ),
+            modelviz.TrainingView(stream, layers=SYNTHETIC_LAYERS),
+        ]
+    )
+
+
+def training_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.get_by_text("30 sampled steps")).to_be_visible()
+    page.get_by_role("button", name="Train 10 more sampled steps").click()
+    expect(page.get_by_text("40 sampled steps")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -90,6 +120,20 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(55,),
             check=transformer_check,
+        ),
+        Page(
+            slug="training",
+            title="Training diagnostics",
+            summary=(
+                "`TrainingView` draws a stream of `TrainingProbe` records: the loss, a few layers' "
+                "gradient norms, and layer-by-step heatmaps of gradient norm, dead channels and "
+                "activation spread. This run is invented (the same every time) so the page needs "
+                "no torch; hold a real probe's records with `ctx.tail(probe.topic)`."
+            ),
+            build=training,
+            docs="models.md",
+            adr=(55,),
+            check=training_check,
         ),
         Page(
             slug="diagram",
