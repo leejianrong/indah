@@ -1543,22 +1543,26 @@ def MLPView(trace: Any, *, max_neurons: int = 64, k: int = 8, height: int = 560)
     ``|weight * input|`` (teal for a positive contribution, magenta for a negative one). Wide
     layers list at most ``max_neurons`` neurons (a node says how many more exist) and each neuron
     its ``k`` strongest incoming edges. A slider steps through the layers, lighting up the edges
-    into the chosen layer, and a heatmap shows that layer's weight matrix. Needs a ``Trace`` from
-    a model whose linear layers have a 2-D ``weight`` (``nn.Linear``).
+    into the chosen layer, and a heatmap shows that layer's weight matrix. ``trace`` is a
+    ``Trace`` or a ``Signal`` of one: a new trace for the same network updates the colours and
+    edges in place. Needs a model whose linear layers have a 2-D ``weight`` (``nn.Linear``).
     """
     from . import components as c
     from .reactive import Signal, computed
 
-    nodes, edges, stages = mlp_graph(trace, max_neurons, k)
-    if len(stages) < 2:
+    def current() -> Trace:
+        return trace.value if isinstance(trace, Signal) else trace
+
+    built = computed(lambda: mlp_graph(current(), max_neurons, k))
+    if len(built.value[2]) < 2:
         raise ValueError("an MLP view needs an input and at least one linear layer")
     stage = Signal(1)
-    last = len(stages) - 1
 
     def at() -> int:
-        return max(1, min(int(stage.value), last))
+        return max(1, min(int(stage.value), len(built.value[2]) - 1))
 
     def highlight() -> dict[str, list[str]]:
+        nodes, edges, _ = built.value
         s = at()
         near = (f"s{s - 1}n", f"s{s}n", f"s{s - 1}more", f"s{s}more")
         return {
@@ -1567,22 +1571,22 @@ def MLPView(trace: Any, *, max_neurons: int = 64, k: int = 8, height: int = 560)
         }
 
     def weights_z() -> list[list[float]]:
-        w = stages[at()]["weights"]
+        w = built.value[2][at()]["weights"]
         return [[row[x] for row in w] for x in range(len(w[0]))] if w else []
 
     def detail() -> str:
+        nodes, edges, stages = built.value
         s = at()
-        stage_s = stages[s]
         shown = sum(1 for n in nodes if n["id"].startswith(f"s{s}n"))
         into = sum(1 for e in edges if e["id"].startswith(f"e{s}_"))
         return (
-            f"{stage_s['name']}: {stage_s['size']} neurons ({shown} listed), "
+            f"{stages[s]['name']}: {stages[s]['size']} neurons ({shown} listed), "
             f"{into} strongest connections shown from {stages[s - 1]['name']}"
         )
 
     graph = c.Graph(
-        nodes,
-        edges,
+        lambda: built.value[0],
+        lambda: built.value[1],
         layout="given",
         directed=True,
         update="keep",
@@ -1594,7 +1598,7 @@ def MLPView(trace: Any, *, max_neurons: int = 64, k: int = 8, height: int = 560)
     return c.Column(
         [
             graph,
-            c.Slider(stage, min=1, max=last, step=1, label="Layer"),
+            c.Slider(stage, min=1, max=lambda: len(built.value[2]) - 1, step=1, label="Layer"),
             c.Text(computed(detail), variant="label"),
             c.Heatmap(weights_z, title="Weights (columns: previous layer, rows: this layer)"),
         ]

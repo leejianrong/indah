@@ -41,6 +41,22 @@ For an MLP, `MLPView(trace)` draws the neurons in columns, coloured by their act
 
 In your own app, call `await modelviz.atrace(model, x)` from a handler: it runs the pass off the event loop, one at a time, and raises `TraceBusy` rather than stacking passes on one model or GPU. Decode and size-check a visitor's picture in your own `preprocess`; a visitor's input is untrusted data.
 
+### Try it on your own pictures and digits
+
+Two complete apps in `examples/` do this with torch (your own dependency; the models are built from config, so nothing is downloaded):
+
+- `examples/trace_cnn.py`: upload a picture and click a layer of a small CNN to see its channels. It checks the size, the type and the pixel count of the file before it decodes anything.
+- `examples/trace_mlp.py`: type a digit and watch a small trained fully connected network answer. The text is length-capped and must be a single digit.
+
+### Keep a visitor's input safe
+
+A picture or a prompt a visitor sends is untrusted data, and a forward pass is work they can trigger.
+
+- **Never `torch.load` (or unpickle) a file a visitor uploaded.** It runs arbitrary code. Load your model from your own code, and let visitors send only pictures or text.
+- **Cap the input before you decode it:** file size, pixel count (a decompression bomb is refused from its header), allowed types, and for text a length. Do it in your `preprocess`, in Python; the browser's `accept` is only a hint.
+- **Limit the work.** `atrace` runs one pass at a time and answers `TraceBusy` otherwise. A hosted app with many users should add its own limits and a queue in front of a shared model, and does not get a shared GPU from indah.
+- **A trace is cached per session** (it is a value in your own `Signal`); a `Topic` or a module-level variable is shared by everyone.
+
 ## Save a diagram
 
 `model_svg(info, depth=3)` returns SVG text. Draw it with an `Svg`, or pass `themed=False` for fixed colours and hand it to a `Download`.
