@@ -94,6 +94,8 @@ Press **Play** to sweep the input through the network, drag the scrubber to stop
 
 `PatchView(picture_bytes, grid=(14, 14))` from the same package shows how a vision transformer reads a picture: the picture cut into patches, a strip of tokens (the class token first, then one per patch, coloured by its patch and numbered by position), and a caption of what a patch becomes. **Play** drops the tokens into the strip; click a patch or a token, or use the arrow keys, to select it (`selected` gets the token index, 0 for the class token). Like the sweep it runs in the browser and sends nothing, and `prefers-reduced-motion` turns Play into a jump to the end. The picture must be PNG or JPEG bytes your code already checked.
 
+`PatchAttention(picture_bytes, attention_trace, grid=(14, 14))` adds the attention: click a patch (or the class token) and every patch is shaded by how much attention it gets from that token, with its share printed in it; sliders pick the layer and the head, and a sentence names the strongest links. The attention trace has the class token first and then the patches in reading order (`indah.modelviz.attention` of a Hugging Face ViT gives exactly that).
+
 `examples/trace_cnn_slabs.py` is a complete app: upload a picture and watch it sweep through a small CNN. The Studio has the same page (Models, "A picture through the layers") when you run it locally; the docs' browser runtime cannot install the package, so there is no live embed here.
 
 ### Try it on your own pictures and digits

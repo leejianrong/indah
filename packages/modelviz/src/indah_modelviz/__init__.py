@@ -13,6 +13,7 @@ from typing import Any
 __all__ = [
     "LAYER_STACK_TYPE",
     "LayerStack",
+    "PatchAttention",
     "PatchView",
     "TraceStack",
     "TraceTextures",
@@ -259,6 +260,7 @@ def PatchView(
     dim: int = 768,
     selected: Any = None,
     on_select: Callable[[int], Any] | None = None,
+    weights: Any = None,
 ) -> Any:
     """A picture cut into patches and turned into a strip of tokens, as a vision transformer does.
 
@@ -271,7 +273,10 @@ def PatchView(
     class token comes first and the numbers are the position indices. Click a patch or a token, or
     use the arrow keys on the picture, to select it: ``selected`` (a ``Signal``) gets the token
     index (0 is the class token, patch ``p`` is token ``p + 1``) and ``on_select`` is called with
-    it. Nothing is sent to the server while Play runs. ``register()`` must have run."""
+    it. Nothing is sent to the server while Play runs. ``weights`` (a list or a ``Signal`` of one:
+    a number from 0 to 1 per token, class token first) shades each patch by how much attention it
+    gets and prints the percentage in it; ``PatchAttention`` computes them from an attention
+    trace. ``register()`` must have run."""
     import indah
     from indah.reactive import computed
 
@@ -323,7 +328,102 @@ def PatchView(
         return served["url"]
 
     node._bindings["picture"] = computed(url)
+    if weights is not None:
+
+        def shaded() -> list[float]:
+            got = _read(weights)
+            ok = isinstance(got, (list, tuple)) and len(got) == tokens
+            if not ok or not all(isinstance(v, (int, float)) and v == v for v in got):
+                return []  # not one number per token: show no shading rather than a wrong one
+            return [round(min(1.0, max(0.0, float(v))), 3) for v in got]
+
+        node._bindings["weights"] = computed(shaded)
     return node
+
+
+def PatchAttention(
+    picture: Any,
+    attn: Any,
+    *,
+    grid: tuple[int, int] = (14, 14),
+    patch_px: int = 16,
+    dim: int = 768,
+    layer: int = 0,
+    head: int = 0,
+    selected: Any = None,
+) -> Any:
+    """A ``PatchView`` shaded by one head's attention from the selected token, with a layer and
+    head slider and a sentence naming the strongest links.
+
+    ``attn`` is an ``indah.modelviz.AttentionTrace`` (or a ``Signal`` of one) whose tokens are the
+    class token followed by the patches in reading order, so it has ``rows * cols + 1`` tokens
+    (``attention`` of a Hugging Face ViT gives exactly that). Click a patch or the class token
+    to choose whose attention is shown; each patch's share is printed in it. ``selected`` is a
+    ``Signal`` of the chosen token index (0 is the class token)."""
+    from indah import Column, Slider, Text
+    from indah.modelviz import attention_links
+    from indah.reactive import Signal, computed
+
+    chosen = selected if selected is not None else Signal(0)
+    rows, cols = grid
+    tokens = rows * cols + 1
+    first = _read(attn)
+    if len(first.tokens) != tokens:
+        raise ValueError(
+            f"the attention has {len(first.tokens)} tokens; a {rows}x{cols} grid needs {tokens}"
+        )
+    layer_sig = Signal(max(0, min(layer, len(first.layers) - 1)))
+    head_sig = Signal(max(0, head))
+
+    def at_layer() -> int:
+        return max(0, min(int(layer_sig.value), len(_read(attn).layers) - 1))
+
+    def at_head() -> int:
+        return max(0, min(int(head_sig.value), _read(attn).layers[at_layer()]["heads"] - 1))
+
+    def row() -> list[int]:
+        trace = _read(attn)
+        query = max(0, min(int(chosen.value or 0), len(trace.tokens) - 1))
+        return trace.matrix(at_layer(), at_head())[query]
+
+    shares = computed(lambda: [v / 255 for v in row()])
+
+    def sentence() -> str:
+        trace = _read(attn)
+        query = max(0, min(int(chosen.value or 0), len(trace.tokens) - 1))
+        who = (
+            "The class token"
+            if query == 0
+            else f"Patch {query - 1} (row {(query - 1) // cols}, column {(query - 1) % cols})"
+        )
+        found = attention_links(trace.tokens, [row()], 0, top=3)
+        look = ", ".join(f"{x['token']} {round(x['weight'] * 100)}%" for x in found) or "nothing"
+        name = trace.layers[at_layer()]["name"]
+        return f"{name[:1].upper()}{name[1:]}, head {at_head()}: {who} looks most at {look}."
+
+    return Column(
+        [
+            PatchView(
+                picture,
+                grid=grid,
+                patch_px=patch_px,
+                dim=dim,
+                selected=chosen,
+                weights=shares,
+            ),
+            Slider(
+                layer_sig, min=0, max=lambda: len(_read(attn).layers) - 1, step=1, label="Layer"
+            ),
+            Slider(
+                head_sig,
+                min=0,
+                max=lambda: _read(attn).layers[at_layer()]["heads"] - 1,
+                step=1,
+                label="Head",
+            ),
+            Text(computed(sentence), variant="label"),
+        ]
+    )
 
 
 def _read(value: Any) -> Any:

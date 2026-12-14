@@ -117,3 +117,57 @@ def sample_picture(side: int = 112) -> bytes:
         + chunk(b"IDAT", zlib.compress(b"".join(rows)))
         + chunk(b"IEND", b"")
     )
+
+
+def sample_patch_attention(rows: int = 8, cols: int = 8) -> str:
+    """Attention of a tiny invented ViT over ``sample_picture()``: class token first, then the
+    patches in reading order. Four heads with a readable habit each: look at nearby patches, at the
+    sun, at the hill, and (for patches) mostly at the class token."""
+    import base64
+    import math
+
+    n = rows * cols + 1
+
+    def at(p):
+        return (p // cols + 0.5) / rows, (p % cols + 0.5) / cols  # (y, x) of a patch centre, 0..1
+
+    def sun(p):
+        y, x = at(p)
+        return (x - 0.7) ** 2 + (y - 0.3) ** 2 < 0.14**2 * 1.6
+
+    def hill(p):
+        y, _ = at(p)
+        return y > 0.7
+
+    def rows_for(kind):
+        out = []
+        for i in range(n):
+            if i == 0 and kind != "cls":
+                score = [1.0 if j == 0 else 0.1 for j in range(n)]
+            elif kind == "near":
+                yi, xi = at(i - 1)
+                score = [0.2] + [
+                    math.exp(-(((at(j)[0] - yi) ** 2 + (at(j)[1] - xi) ** 2) / 0.015))
+                    for j in range(n - 1)
+                ]
+            elif kind == "sun":
+                score = [0.2] + [6.0 if sun(j) else 0.05 for j in range(n - 1)]
+            elif kind == "hill":
+                score = [0.2] + [4.0 if hill(j) else 0.05 for j in range(n - 1)]
+            else:
+                score = [6.0] + [0.15] * (n - 1)
+            total = sum(score)
+            out.append(bytes(min(255, round(255 * v / total)) for v in score))
+        return b"".join(out)
+
+    layers = []
+    for name, kinds in (
+        ("layer 0", ("near", "sun", "hill", "cls")),
+        ("layer 1", ("sun", "cls", "near", "hill")),
+    ):
+        raw = b"".join(rows_for(k) for k in kinds)
+        layers.append({"name": name, "heads": 4, "data": base64.b64encode(raw).decode()})
+    from indah.modelviz import AttentionTrace
+
+    tokens = ["CLS"] + [f"r{p // cols}c{p % cols}" for p in range(rows * cols)]
+    return AttentionTrace(tokens, layers).to_json()
