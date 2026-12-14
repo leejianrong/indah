@@ -266,6 +266,7 @@ def test_inspect_enforces_module_limit(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib needs Python 3.11+")
 def test_no_new_required_or_optional_dependencies():
     from pathlib import Path
 
