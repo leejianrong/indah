@@ -176,3 +176,21 @@ def test_layer_stack_sweep_is_an_opt_in_static_prop(mv):
     on = mv.LayerStack([slab()], sweep=True)
     off = mv.LayerStack([slab()])
     assert on.static_props()["sweep"] is True and "sweep" not in off.static_props()
+
+
+def test_trace_stack_follows_a_signal_of_traces(mv):
+    from indah import Session
+    from indah.reactive import Signal
+    from indah.session import walk
+
+    sys.path.insert(0, str(PKG.parent.parent / "tests" / "unit"))
+    import test_modelviz as t
+
+    mv.register()
+    sig = Signal(t.maps_trace())
+    session = Session(mv.TraceStack(sig))
+    node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.LAYER_STACK_TYPE)
+    first = node.reactive_props()["slabs"]()
+    sig.set(t.sample_trace())  # another trace, other layers: the same component updates
+    assert node.reactive_props()["slabs"]() != first
+    assert len(node.reactive_props()["textures"]()) == len(node.reactive_props()["slabs"]())
