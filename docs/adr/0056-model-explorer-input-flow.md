@@ -1,6 +1,6 @@
 # ADR-0056: Model explorer, watching an input flow through a network
 
-- Status: **Accepted** 2026-12-12 (owner agreed the direction, the prototype and every recommendation below; nothing here is built yet; the questions at the end are still open)
+- Status: **Accepted** 2026-12-12 (owner agreed the direction, the prototype and every recommendation below; nothing here is built yet; the five questions at the end were answered 2026-12-14: every recommendation accepted, except that the Python-source size cap is under review, see question 2)
 - Date: 2026-12-12
 - Deciders: Jian (owner)
 - Builds on: ADR-0055 (ModelInfo, `inspect_model`, the probe), ADR-0039 (web-component bridge), ADR-0048 and
@@ -216,7 +216,11 @@ is first published only on the owner's say.
 - A second distribution appears in the repo, with its own tests and release step.
 - Attention for fused kernels is documented as a recipe, not solved.
 
-## Questions for the owner (with a recommendation each)
+## Questions for the owner (answered 2026-12-14)
+
+The owner accepted the recommendation on all five. One refinement on question 2: the owner suggested dropping the
+Python-source size cap altogether. That is undecided, so budgets are left alone until it is; no card needs the room
+before P1 grows the source (721,149 of 725,000 after IND-293).
 
 1. **Where does the separate distribution live?** Recommend a subdirectory of this repo (`packages/modelviz`,
    its own `pyproject.toml`), one CI and one maintainer, published separately. Creating the PyPI project and any

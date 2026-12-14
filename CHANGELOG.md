@@ -15,6 +15,7 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 - **`indah.modelviz.ModelInfo`** (IND-293, ADR-0055): a torch-free description of a neural network as a tree of modules with parameter counts and shapes. `to_json` and `from_json` round-trip it as plain JSON (never pickle), and `from_json` rejects more than 20,000 modules, depth over 64, names over 200 characters and a text over 2 MB with `ValueError`. Not in `indah.__all__`; the reader for live models comes next.
 
 ### Docs
+- **ADR-0056 questions answered** (IND-E35): the owner accepted all five recommendations (separate package under `packages/modelviz`, config-built random-weight models in real-torch tests, MLP caps of 64 neurons and 8 edges, `Upload` and `TextInput` first). The Python-source size cap is still under review.
 - **ADR-0055 (Accepted): model visualisation for PyTorch** (IND-282, epic IND-E34): a plan for an architecture view and training diagnostics built from the existing `Graph`, `Svg`, `Chart`, `Heatmap` and `Timeline`. torch stays the user's own dependency; nothing is built yet.
 - **ADR-0056 (Accepted): model explorer** (IND-E35): a plan for watching an input (a picture, a drawn digit, a text prompt) flow through fully connected networks, CNNs, vision transformers and text models, with feature maps, attention and animation. Python-only pieces first, the heavy renderer in a separate package; nothing is built yet.
 
