@@ -5,7 +5,12 @@ import pytest
 torch = pytest.importorskip("torch")
 nn = torch.nn
 
-from indah.modelviz import AttentionTrace, attention, softmax_attention  # noqa: E402
+from indah.modelviz import (  # noqa: E402
+    AttentionTrace,
+    attention,
+    attention_is_causal,
+    softmax_attention,
+)
 
 pytestmark = pytest.mark.torch
 
@@ -100,3 +105,23 @@ def test_recipe_for_fused_attention_with_hooked_queries_and_keys():
     assert got.layers[0]["heads"] == 4 and len(got.tokens) == 5
     rows_sum_to_one(got)
     assert got.matrix(0, 0)[0][1:] == [0, 0, 0, 0]
+
+
+def test_a_tiny_hf_vit_gives_one_row_per_patch_and_the_class_token():
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    config = transformers.ViTConfig(
+        image_size=32,
+        patch_size=16,
+        hidden_size=16,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        intermediate_size=32,
+        attn_implementation="eager",
+    )
+    model = transformers.ViTModel(config).eval()
+    tokens = ["CLS"] + [f"p{i}" for i in range(4)]
+    got = attention(model, {"pixel_values": torch.rand(1, 3, 32, 32)}, tokens=tokens)
+    assert got.tokens == tokens and len(got.layers) == 2 and got.layers[0]["heads"] == 2
+    assert len(got.matrix(0, 0)) == 5 and len(got.matrix(0, 0)[0]) == 5  # CLS + 2 x 2 patches
+    assert not attention_is_causal(got.matrix(0, 0))  # a ViT sees every patch at once
