@@ -872,3 +872,83 @@ def test_atrace_runs_off_the_loop_one_at_a_time(monkeypatch):
     with pytest.raises(ValueError):
         modelviz.set_trace_limit(9)
     modelviz.set_trace_limit(1)
+
+
+# ---- PNG tiles -------------------------------------------------------------------------------
+
+
+def decode_png(data):
+    """A reference decoder for the PNGs we make: 8-bit gray, no interlace, filter 0."""
+    import struct
+    import zlib
+
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, chunks = 8, []
+    while pos < len(data):
+        (n,) = struct.unpack(">I", data[pos : pos + 4])
+        kind, body = data[pos + 4 : pos + 8], data[pos + 8 : pos + 8 + n]
+        (crc,) = struct.unpack(">I", data[pos + 8 + n : pos + 12 + n])
+        assert crc == zlib.crc32(kind + body) & 0xFFFFFFFF, kind
+        chunks.append((kind, body))
+        pos += 12 + n
+    assert [k for k, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+    width, height, depth, color, comp, filt, inter = struct.unpack(">IIBBBBB", chunks[0][1])
+    assert (depth, color, comp, filt, inter) == (8, 0, 0, 0, 0)
+    raw = zlib.decompress(chunks[1][1])
+    assert len(raw) == height * (width + 1)
+    rows = [raw[y * (width + 1) + 1 : (y + 1) * (width + 1)] for y in range(height)]
+    assert all(raw[y * (width + 1)] == 0 for y in range(height))
+    return width, height, b"".join(rows)
+
+
+@pytest.mark.unit
+def test_png_round_trips_through_a_reference_decoder():
+    pixels = bytes(range(12))
+    assert decode_png(modelviz.png_gray(4, 3, pixels)) == (4, 3, pixels)
+    assert decode_png(modelviz.png_gray(1, 1, b"\xff")) == (1, 1, b"\xff")
+    for bad in ((0, 1, b""), (4, 3, b"short"), (2049, 1, bytes(2049))):
+        with pytest.raises(ValueError):
+            modelviz.png_gray(*bad)
+
+
+@pytest.mark.unit
+def test_mosaic_places_each_channel_in_a_near_square_grid():
+    tiles = {"c": 3, "h": 2, "w": 2}
+    raw = bytes([1] * 4 + [2] * 4 + [3] * 4)
+    png, layout = modelviz.mosaic(tiles, raw)
+    assert (layout["cols"], layout["rows"], layout["width"], layout["height"]) == (2, 2, 5, 5)
+    width, height, pixels = decode_png(png)
+    assert (width, height) == (5, 5)
+
+    def at(x, y):
+        return pixels[y * width + x]
+
+    assert (at(0, 0), at(3, 0), at(0, 3), at(3, 3)) == (1, 2, 3, 0)  # 4th cell empty
+    assert at(2, 0) == 0 and at(0, 2) == 0  # the gap is black
+    with pytest.raises(ValueError):
+        modelviz.mosaic(tiles, b"short")
+    big = {"c": 128, "h": 128, "w": 128}
+    _, layout = modelviz.mosaic(big, bytes(128 * 128 * 128))
+    assert layout["width"] <= modelviz.PNG_MAX_SIDE and layout["height"] <= modelviz.PNG_MAX_SIDE
+
+
+@pytest.mark.unit
+def test_layer_png_and_tile_urls_are_per_layer_and_cached():
+    t = sample_trace()
+    assert modelviz.layer_png(t, 1) is None  # a vector layer has no tiles
+    with pytest.raises(IndexError):
+        modelviz.layer_png(t, 5)
+    served = []
+
+    def serve(data, *, filename, media_type):
+        served.append((len(data), filename, media_type))
+        return f"api/file/s/{len(served)}"
+
+    urls = modelviz.TileUrls(serve)
+    assert urls.url(t, 0) == "api/file/s/1" and urls.url(t, 0) == "api/file/s/1"  # made once
+    assert urls.url(t, 1) is None
+    assert served[0][1:] == ("layer-0.png", "image/png")  # the hostile layer name is not a filename
+    alive = [sample_trace() for _ in range(modelviz.TileUrls.KEEP + 5)]
+    for other in alive:
+        urls.url(other, 0)
+    assert len(urls._urls) == modelviz.TileUrls.KEEP
