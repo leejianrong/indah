@@ -14,6 +14,7 @@ from ..model_samples import (
     TRACE_CNN,
     TRACE_MLP,
     TRANSFORMER_BLOCK,
+    sample_picture,
     synthetic_info,
     synthetic_record,
 )
@@ -228,6 +229,27 @@ def dataflow_check(pw) -> None:
     expect(page.get_by_text("Model architecture")).to_be_visible()
 
 
+def patches(ctx: indah.Context) -> indah.Component:
+    package = _modelviz_package()
+    if package is None:
+        return indah.Text("This page needs the separate package: pip install indah-modelviz")
+    return package.PatchView(sample_picture(), grid=(8, 8), patch_px=14, dim=192)
+
+
+def patches_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    host = page.locator("indah-x-patch-view")
+    expect(host.locator("canvas")).to_be_visible()
+    page.wait_for_function(
+        "() => document.querySelector('indah-x-patch-view')._colors.length === 64"
+    )
+    host.get_by_label("Speed").select_option("4")
+    host.get_by_role("button", name="Play").click()
+    page.wait_for_function("() => document.querySelector('indah-x-patch-view')._landed() === 65")
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -358,6 +380,24 @@ CHAPTER = Chapter(
             docs="models.md",
             adr=(55, 56),
             check=dataflow_check,
+        ),
+        Page(
+            slug="patches",
+            title="A picture as tokens",
+            summary=(
+                "How a vision transformer reads a picture: it is cut into patches, each patch "
+                "becomes one token, and a class token goes first. Press Play to watch the tokens "
+                "drop into the strip, click a patch or a token (or use the arrow keys) to find "
+                "its twin on the other side."
+            ),
+            build=patches,
+            docs="models.md",
+            adr=(56,),
+            check=patches_check,
+            local_only=(
+                "it needs the separate indah-modelviz package (a browser module), which the "
+                "docs' browser runtime does not install"
+            ),
         ),
         Page(
             slug="diagram",

@@ -291,3 +291,206 @@ def test_reduced_motion_turns_play_into_a_jump_to_the_end(mv):
                 browser.close()
     finally:
         handle.stop()
+
+
+def _picture(side=56):
+    """A colourful gradient PNG (RGB), made with the zlib the core already uses."""
+    import struct
+    import zlib
+
+    rows = b"".join(
+        b"\x00" + b"".join(bytes((x * 255 // side, y * 255 // side, 128)) for x in range(side))
+        for y in range(side)
+    )
+
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _patch_app(mv, grid=(4, 4)):
+    import indah
+    from indah import Column, Session, Signal, Text
+
+    picked = Signal(None)
+
+    def build(ctx) -> Session:
+        return Session(
+            Column(
+                children=[
+                    mv.PatchView(_picture(), grid=grid, patch_px=14, dim=64, selected=picked),
+                    Text(lambda: f"picked {picked.value}"),
+                ]
+            )
+        )
+
+    return indah.create_app(session_factory=build)
+
+
+LANDED = "() => document.querySelector('indah-x-patch-view')._landed()"
+
+
+def test_patch_view_cuts_the_picture_samples_colours_and_selects(mv):
+    from indah.launch import launch
+
+    mv.register()
+    handle = launch(_patch_app(mv), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 1100, "height": 700})
+                page.goto(handle.url)
+                host = page.locator("indah-x-patch-view")
+                canvas = host.locator("canvas")
+                expect(canvas).to_be_visible()
+                expect(canvas).to_have_attribute(
+                    "aria-label", "A picture cut into 4 by 4 patches, 17 tokens in all"
+                )
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-patch-view')._colors.length === 16"
+                )
+                colors = page.evaluate("document.querySelector('indah-x-patch-view')._colors")
+                assert len(set(colors)) > 8, "patches of a gradient differ in colour"
+                assert colors[0] != colors[15]
+                assert page.evaluate(LANDED) == 17  # at rest every token is in the strip
+                # click the picture's patch at row 1, column 2: token 1*4+2+1 = 7
+                geo = page.evaluate("document.querySelector('indah-x-patch-view')._geo")
+                pic = geo["picture"]
+                canvas.click(
+                    position={
+                        "x": pic["x"] + 2.5 * pic["cell"],
+                        "y": pic["y"] + 1.5 * pic["cell"],
+                    }
+                )
+                expect(page.get_by_text("picked 7")).to_be_visible()
+                expect(host.get_by_role("status")).to_contain_text("patch row 1, column 2")
+                # click a token in the strip: the class token is the first slot
+                slot = page.evaluate("document.querySelector('indah-x-patch-view')._geo.slot(0)")
+                canvas.click(position={"x": slot["x"] + 4, "y": slot["y"] + 4})
+                expect(page.get_by_text("picked 0")).to_be_visible()
+                expect(host.get_by_role("status")).to_contain_text("class token")
+                # keyboard: from the class token, right goes to patch 0, down moves a row
+                canvas.focus()
+                page.keyboard.press("ArrowRight")
+                expect(page.get_by_text("picked 1")).to_be_visible()
+                page.keyboard.press("ArrowDown")
+                expect(page.get_by_text("picked 5")).to_be_visible()
+                page.keyboard.press("End")
+                expect(page.get_by_text("picked 16")).to_be_visible()
+                if shot := os.environ.get("PATCHVIEW_SHOT"):
+                    page.screenshot(path=shot)
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
+
+
+def test_patch_view_play_drops_tokens_in_and_sends_nothing(mv):
+    from indah.launch import launch
+
+    mv.register()
+    handle = launch(_patch_app(mv), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page(viewport={"width": 1100, "height": 700})
+                posts = []
+                page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+                page.goto(handle.url)
+                host = page.locator("indah-x-patch-view")
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-patch-view')._colors.length === 16"
+                )
+                host.get_by_label("Speed").select_option("4")
+                before = len(posts)
+                host.get_by_role("button", name="Play").click()
+                expect(host.get_by_role("button", name="Pause")).to_be_visible()
+                assert page.evaluate(LANDED) < 17  # it starts from an empty strip
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-patch-view')._landed() === 17"
+                )
+                expect(host.get_by_role("button", name="Play")).to_be_visible()  # stopped itself
+                assert len(posts) == before, "the animation must not post events"
+                # scrub back to five tokens: paused, and exactly five are in the strip
+                host.get_by_role("slider", name="Tokens in the strip").fill("5")
+                assert page.evaluate(LANDED) == 5
+                # a token that has not landed cannot be selected from the strip
+                slot = page.evaluate("document.querySelector('indah-x-patch-view')._geo.slot(9)")
+                host.locator("canvas").click(position={"x": slot["x"] + 4, "y": slot["y"] + 4})
+                page.wait_for_timeout(300)
+                expect(page.get_by_text("picked None")).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
+
+
+def test_patch_view_reduced_motion_jumps_to_the_end(mv):
+    from indah.launch import launch
+
+    mv.register()
+    handle = launch(_patch_app(mv), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_context(reduced_motion="reduce").new_page()
+                page.goto(handle.url)
+                host = page.locator("indah-x-patch-view")
+                host.get_by_role("slider", name="Tokens in the strip").fill("3")
+                assert page.evaluate(LANDED) == 3  # the scrubber still works
+                host.get_by_role("button", name="Play").click()
+                assert page.evaluate(LANDED) == 17, "Play jumps straight to every token"
+                assert (
+                    page.evaluate("document.querySelector('indah-x-patch-view')._playing") is False
+                )
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
+
+
+def test_patch_view_refuses_a_hostile_picture_link(mv):
+    from indah.launch import launch
+
+    mv.register()
+    handle = launch(_patch_app(mv), block=False, open_inline=False)
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.goto(handle.url)
+                page.wait_for_function(
+                    "() => document.querySelector('indah-x-patch-view')._colors.length === 16"
+                )
+                for bad in (
+                    "https://example.invalid/p.png",
+                    "javascript:alert(1)",
+                    "data:image/png;base64,AA",
+                    "api/file/../x",
+                ):
+                    page.evaluate(
+                        "(u) => { document.querySelector('indah-x-patch-view').picture = u; }", bad
+                    )
+                    assert page.evaluate(
+                        "document.querySelector('indah-x-patch-view')._url"
+                    ).startswith("api/file/")
+                    assert "invalid" not in page.evaluate(
+                        "document.querySelector('indah-x-patch-view')._url"
+                    )
+            finally:
+                browser.close()
+    finally:
+        handle.stop()
