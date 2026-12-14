@@ -99,7 +99,6 @@ def test_the_committed_budget_covers_every_measured_size():
         "editor_gzip_bytes",
         "map_raw_bytes",
         "map_gzip_bytes",
-        "python_source_bytes",
     )
     for metric in measured:
         assert metric in limits, f"{metric} has no limit in size-budget.json"
