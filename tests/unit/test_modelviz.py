@@ -1105,7 +1105,7 @@ def test_mlp_graph_ids_are_stable_and_hostile_names_are_data():
 def test_mlp_view_slider_lights_the_chosen_layer_and_shows_its_weights():
     view = modelviz.MLPView(mlp_trace(), k=2)
     graph, slider, text, heat = view.children
-    assert slider._max == 2
+    assert slider._max() == 2
     assert "fc1: 3 neurons" in text._source.value
     first = graph._highlight()
     assert all(e.startswith("e1_") for e in first["edges"])
@@ -1118,3 +1118,20 @@ def test_mlp_view_slider_lights_the_chosen_layer_and_shows_its_weights():
     assert "fc2" in text._source.value
     with pytest.raises(ValueError):
         modelviz.MLPView(modelviz.Trace([1, 4], [mlp_trace().layers[0]]))
+
+
+@pytest.mark.unit
+def test_mlp_view_follows_a_signal_of_traces_in_place():
+    from indah.reactive import Signal
+
+    first = mlp_trace()
+    sig = Signal(first)
+    view = modelviz.MLPView(sig, k=2)
+    graph = view.children[0]
+    before = {k: list(v) for k, v in graph._cols()["nodes"].items()}
+    second = mlp_trace()
+    second.layers[2]["values"] = [2.0, 0.5, 0.0]  # a different input excites different neurons
+    sig.value = second
+    after = graph._cols()["nodes"]
+    assert after["id"] == before["id"]  # same neurons: update="keep" holds
+    assert after != before  # but the colours moved with the new activations
