@@ -12,7 +12,9 @@ checks the schema and enforces hard limits, raising ``ValueError`` like ``parse_
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
+from contextlib import nullcontext
 from typing import Any
 
 MAX_MODULES = 20_000
@@ -25,7 +27,7 @@ FORMAT = "indah.modelinfo"
 VERSION = 1
 
 _REQUIRED = {"name", "type", "params", "trainable", "param_shapes", "children"}
-_OPTIONAL = {"in_shapes", "out_shapes"}
+_OPTIONAL = {"in_shapes", "out_shapes", "call"}
 
 
 def _bad(path: str, why: str) -> ValueError:
@@ -73,7 +75,9 @@ def _check_node(node: Any, path: str) -> None:
     for key, shape in shapes.items():
         _text(key, f"{path}.param_shapes key")
         _shape(shape, f"{path}.param_shapes.{key}")
-    for field in _OPTIONAL & keys:
+    if "call" in keys:
+        _count(node["call"], f"{path}.call")
+    for field in {"in_shapes", "out_shapes"} & keys:
         listed = node[field]
         if not isinstance(listed, list) or len(listed) > MAX_SHAPES:
             raise _bad(f"{path}.{field}", f"must be a list of at most {MAX_SHAPES} shapes")
@@ -139,3 +143,101 @@ class ModelInfo:
         if set(data) != {"format", "version", "root"}:
             raise ValueError("model info: unknown top-level keys")
         return cls(data["root"])
+
+
+def _shapes(value: Any) -> list[list[int]]:
+    """Shapes of the tensors in a hook argument or output (duck-typed on ``.shape``)."""
+    if isinstance(value, (list, tuple)):
+        found: list[list[int]] = []
+        for item in value:
+            found.extend(_shapes(item))
+        return found[:MAX_SHAPES]
+    shape = getattr(value, "shape", None)
+    try:
+        dims = [int(d) for d in shape]  # type: ignore[union-attr]
+    except TypeError:
+        return []
+    return [dims] if len(dims) <= MAX_DIMS else []
+
+
+def _read(model: Any) -> dict[str, Any]:
+    """The module tree of ``model`` as ModelInfo nodes, without shapes. Iterative."""
+    root = _node(model, "")
+    seen = 1
+    stack = [(model, root)]
+    while stack:
+        module, node = stack.pop()
+        for child_name, child in module.named_children():
+            seen += 1
+            if seen > MAX_MODULES:
+                raise ValueError(f"model has more than {MAX_MODULES} modules")
+            path = f"{node['name']}.{child_name}" if node["name"] else str(child_name)
+            sub = _node(child, path)
+            node["children"].append(sub)
+            stack.append((child, sub))
+    return root
+
+
+def _node(module: Any, path: str) -> dict[str, Any]:
+    params = list(module.parameters())
+    return {
+        "name": path,
+        "type": type(module).__name__,
+        "params": sum(int(p.numel()) for p in params),
+        "trainable": sum(int(p.numel()) for p in params if p.requires_grad),
+        "param_shapes": {
+            str(n): [int(d) for d in p.shape] for n, p in module.named_parameters(recurse=False)
+        },
+        "children": [],
+    }
+
+
+def inspect_model(model: Any, example_input: Any = None) -> ModelInfo:
+    """Describe a live model, duck-typed; torch is imported only if ``example_input`` is given.
+
+    The model must be a module object from your own code; never load one from a file a visitor
+    sent (``torch.load`` runs arbitrary code). With ``example_input`` one forward pass runs under
+    ``no_grad`` in eval mode and records each module's input and output shapes and the order in
+    which modules were first called. Hooks are removed and the training flags restored afterwards.
+    """
+    root = _read(model)
+    if example_input is not None:
+        _trace_shapes(model, root, example_input)
+    return ModelInfo(root)
+
+
+def _trace_shapes(model: Any, root: dict[str, Any], example_input: Any) -> None:
+    by_path: dict[str, tuple[Any, dict[str, Any]]] = {}
+    stack = [(model, root)]
+    while stack:
+        module, node = stack.pop()
+        by_path[node["name"]] = (module, node)
+        kids = [c for _, c in module.named_children()]
+        stack.extend(zip(kids, node["children"], strict=True))
+    calls = [0]
+    handles = []
+
+    def hook_for(node: dict[str, Any]) -> Any:
+        def hook(_module: Any, args: Any, output: Any) -> None:
+            if "call" in node:
+                return
+            node["call"] = calls[0]
+            calls[0] += 1
+            node["in_shapes"] = _shapes(args)
+            node["out_shapes"] = _shapes(output)
+
+        return hook
+
+    flags = [(m, m.training) for m in model.modules()]
+    no_grad = sys.modules["torch"].no_grad() if "torch" in sys.modules else nullcontext()
+    try:
+        for module, node in by_path.values():
+            handles.append(module.register_forward_hook(hook_for(node)))
+        model.eval()
+        with no_grad:
+            model(*example_input) if isinstance(example_input, tuple) else model(example_input)
+    finally:
+        for h in handles:
+            h.remove()
+        for m, flag in flags:
+            m.training = flag
