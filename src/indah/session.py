@@ -28,6 +28,7 @@ live emits reach only that viewer's stream.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import secrets
 from collections.abc import Callable, Coroutine
@@ -35,13 +36,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .authz import Forbidden
-from .components import Chart, Component, Download, Heatmap, StreamText, walk
+from .components import Component, walk
 from .context import Context
 from .protocol import TOAST_TARGET, error_message, patch_message, toast_message
 from .reactive import Computation, batch, effect
 from .transport import Hub
 
 logger = logging.getLogger("indah")
+
+# The id of the session whose factory is running, set by the store so a file served while the tree
+# is wired inside ``Session(...)`` already carries the right id (the store stamps it afterwards).
+_BUILDING_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "indah_building_session_id", default=None
+)
 
 
 @dataclass
@@ -76,7 +83,7 @@ class Session:
         # unguessable token and served at api/file/<session_id>/<token>. The store
         # stamps session_id so the URL routes back to this session; "default" is the
         # id-less fallback (a single-shared app resolves any id to its one session).
-        self.session_id: str = "default"
+        self.session_id: str = _BUILDING_ID.get() or "default"
         # The route hint (IND-197) a minted file URL carries as ``?r=``, so a misrouted GET can be
         # sent to this session's machine. Empty when the hint is off.
         self.route_hint: str = ""
@@ -99,8 +106,9 @@ class Session:
 
     def _wire(self) -> None:
         for component in walk(self.root):
-            if isinstance(component, (StreamText, Download, Chart, Heatmap)):
-                component.bind(self)
+            bind = getattr(component, "bind", None)
+            if callable(bind):  # StreamText, Download, Chart, Heatmap, FeatureMaps' mosaic, ...
+                bind(self)
             streams = component.stream_props()
             for prop_name, getter in component.reactive_props().items():
                 if prop_name in streams:

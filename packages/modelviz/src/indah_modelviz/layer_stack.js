@@ -61,6 +61,9 @@ export default class LayerStack extends HTMLElement {
     this._slabs = [];
     this._selected = null;
     this._boxes = [];
+    this._textures = [];
+    this._reached = null;
+    this._images = new Map();  // url -> HTMLImageElement, kept while the url is in use
     this.attachShadow({ mode: "open" }).adoptedStyleSheets = [sheet];
     this._scroll = document.createElement("div");
     this._scroll.className = "scroll";
@@ -98,6 +101,31 @@ export default class LayerStack extends HTMLElement {
     this._draw();
     const slab = this._slabs[this._selected];
     this._status.textContent = slab ? `${slab.name}, ${slab.kind} ${slab.c} by ${slab.h} by ${slab.w}` : "";
+  }
+
+  set textures(value) {
+    this._textures = Array.isArray(value) ? value : [];
+    this._draw();
+  }
+  set reached(value) {
+    this._reached = typeof value === "number" ? value : null;
+    this._draw();
+  }
+
+  // A texture is an image indah served: a relative api/file/ link, never anything else.
+  _image(url) {
+    if (typeof url !== "string" || !/^api\/file\/[\w-]+\/[\w-]+(\?r=[\w.-]+)?$/.test(url)) return null;
+    let image = this._images.get(url);
+    if (!image) {
+      image = new Image();
+      image.addEventListener("load", () => this._draw());
+      image.src = url;
+      this._images.set(url, image);
+      for (const old of [...this._images.keys()]) {
+        if (!this._textures.includes(old) && old !== url) this._images.delete(old);
+      }
+    }
+    return image.complete && image.naturalWidth > 0 ? image : null;
   }
 
   connectedCallback() { this._resize.observe(this._scroll); this._draw(); }
@@ -177,16 +205,31 @@ export default class LayerStack extends HTMLElement {
       const x = b.x + shift, y = this._top(b);
       const color = COLORS[slab.kind] || COLORS.other;
       const chosen = i === this._selected;
+      const ghost = this._reached !== null && i > this._reached;
+      if (ghost) {  // not reached yet: an outline only, so the sweep fills the stack in
+        ctx.globalAlpha = 0.07;
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, b.width, b.height);
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([4, 3]);
+      }
       // front, top and side faces: the oblique box
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.85;
+      const face = ghost ? 0 : 0.85;
+      ctx.globalAlpha = face;
       ctx.fillRect(x, y, b.width, b.height);
-      ctx.globalAlpha = 0.55;
+      const picture = ghost ? null : this._image(this._textures[i]);
+      if (picture) {  // the real feature map on the front face, crisp pixels
+        ctx.globalAlpha = 1;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(picture, x, y, b.width, b.height);
+      }
+      ctx.globalAlpha = ghost ? 0 : 0.55;
       ctx.beginPath();
       ctx.moveTo(x, y); ctx.lineTo(x + b.dx, y - b.dy);
       ctx.lineTo(x + b.width + b.dx, y - b.dy); ctx.lineTo(x + b.width, y); ctx.closePath();
       ctx.fill();
-      ctx.globalAlpha = 0.35;
+      ctx.globalAlpha = ghost ? 0 : 0.35;
       ctx.beginPath();
       ctx.moveTo(x + b.width, y); ctx.lineTo(x + b.width + b.dx, y - b.dy);
       ctx.lineTo(x + b.width + b.dx, y - b.dy + b.height); ctx.lineTo(x + b.width, y + b.height);
@@ -215,7 +258,7 @@ export default class LayerStack extends HTMLElement {
       }
       // labels
       ctx.textAlign = "center";
-      ctx.fillStyle = chosen ? primary : ink;
+      ctx.fillStyle = chosen ? primary : ghost ? muted : ink;
       ctx.font = `${chosen ? "600 " : ""}12px ${css.getPropertyValue("--font-body").trim() || "sans-serif"}`;
       const cx = x + (b.width + b.dx) / 2;
       const name = String(slab.name);

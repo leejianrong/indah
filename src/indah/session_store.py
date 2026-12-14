@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from .context import ConnectionInfo, Context
 from .protocol import error_message, init_message
-from .session import Session
+from .session import _BUILDING_ID, Session
 from .transport import Hub
 
 if TYPE_CHECKING:
@@ -209,7 +209,11 @@ class InMemorySessionStore:
             owner = ctx.user.id if ctx.user is not None else None
             hub = Hub()
             ctx._bind_hub(hub)
-            session = self._factory(ctx) if self._wants_ctx else self._factory()
+            token = _BUILDING_ID.set(session_id)
+            try:
+                session = self._factory(ctx) if self._wants_ctx else self._factory()
+            finally:
+                _BUILDING_ID.reset(token)
             handle = self._register(session_id, ctx, hub, session, owner)
         self._touch(session_id)
         return handle
@@ -278,8 +282,12 @@ class InMemorySessionStore:
         owner = ctx.user.id if ctx.user is not None else None
         hub = Hub()
         ctx._bind_hub(hub)
-        coro = self._factory(ctx) if self._wants_ctx else self._factory()
-        task = asyncio.ensure_future(coro)
+        token = _BUILDING_ID.set(session_id)
+        try:  # the task copies this context, so the factory's Session sees the id
+            coro = self._factory(ctx) if self._wants_ctx else self._factory()
+            task = asyncio.ensure_future(coro)
+        finally:
+            _BUILDING_ID.reset(token)
         build = _Build(task=task, ctx=ctx, hub=hub, owner=owner)
         self._building[session_id] = build
         task.add_done_callback(lambda _t: self._complete(session_id, build))

@@ -119,3 +119,53 @@ def test_slabs_from_trace_reads_shapes_and_guesses_types(mv):
     assert mv.validate_slabs(got)  # always valid for LayerStack
     hostile = SimpleNamespace(layers=[{"name": "x" * 500, "shape": [1, 0, 0, 0]}])
     assert mv.validate_slabs(mv.slabs_from_trace(hostile, kinds={"x" * 80: "<b>"}))
+
+
+class FakeSession:
+    def __init__(self):
+        self.files = []
+
+    def serve_file(self, data, *, filename, media_type):
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and media_type == "image/png"
+        self.files.append(filename)
+        return f"api/file/s/{len(self.files)}"
+
+
+def test_trace_textures_serve_the_chosen_channel_and_start_fresh_on_a_new_one(mv):
+    from indah.reactive import Signal
+
+    sys.path.insert(0, str(PKG.parent.parent / "tests" / "unit"))
+    import test_modelviz as t
+
+    trace = t.maps_trace()
+    channel = Signal(0)
+    textures = mv.TraceTextures(trace, channel)
+    session = FakeSession()
+    urls = textures.urls(session)
+    assert len(urls) == len(trace.layers)
+    assert sum(u is not None for u in urls) == sum(1 for layer in trace.layers if layer["tiles"])
+    assert textures.urls(session) == urls and len(session.files) == sum(u is not None for u in urls)
+    channel.set(1)
+    again = textures.urls(session)
+    assert again != urls  # new files for the new channel
+    channel.set(9999)  # clamped to each layer's last channel, never an error
+    assert all(u is None or u.startswith("api/file/") for u in textures.urls(session))
+    assert textures.channels >= 1
+
+
+def test_layer_stack_textures_read_the_session_after_wiring(mv):
+    import indah
+    from indah import Session
+    from indah.session import walk
+
+    sys.path.insert(0, str(PKG.parent.parent / "tests" / "unit"))
+    import test_modelviz as t
+
+    mv.register()
+    trace = t.maps_trace()
+    view = mv.TraceStack(trace)
+    session = Session(view)
+    node = next(n for n in walk(session.root) if getattr(n, "type", "") == mv.LAYER_STACK_TYPE)
+    urls = node.reactive_props()["textures"]()
+    assert any(u and u.startswith("api/file/") for u in urls)
+    assert isinstance(node.session, indah.Session)
