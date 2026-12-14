@@ -369,3 +369,44 @@ def test_model_view_selecting_a_collapsed_block_expands_it():
     graph._selected.value = "features"
     after = graph._cols()["nodes"]["id"]
     assert set(before) <= set(after) and "features.0" in after
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("themed", [True, False])
+def test_model_svg_passes_the_svg_sanitiser_and_shows_structure(themed):
+    from indah.svg import parse_svg
+
+    text = modelviz.model_svg(deep_info(), depth=3, themed=themed)
+    parse_svg(text)
+    assert ("var(--" in text) is themed
+    for name in ("features", "Conv2d", "head", "1x4x8"):
+        assert name in text
+    collapsed = modelviz.model_svg(deep_info(), depth=1)
+    assert "(2 inside)" in collapsed and "Conv2d" not in collapsed
+
+
+@pytest.mark.unit
+def test_model_svg_escapes_hostile_names_and_respects_limits(monkeypatch):
+    from indah.svg import parse_svg
+
+    t = json.loads(deep_info().to_json())["root"]
+    t["children"][0]["name"] = '<script>alert("x")</script>&'
+    text = modelviz.model_svg(ModelInfo(t), depth=1)
+    parse_svg(text)
+    assert "<script>" not in text and "&lt;script&gt;" in text
+    with pytest.raises(ValueError, match="depth"):
+        modelviz.model_svg(deep_info(), depth=99)
+    monkeypatch.setattr(modelviz, "SVG_MAX_NODES", 2)
+    with pytest.raises(ValueError, match="smaller depth"):
+        modelviz.model_svg(deep_info(), depth=3)
+
+
+@pytest.mark.unit
+def test_model_svg_works_in_an_svg_component_and_as_a_download():
+    from indah.components import Download, DownloadFile, Svg
+
+    Svg(modelviz.model_svg(deep_info()), label="Model diagram")
+    file = DownloadFile(
+        modelviz.model_svg(deep_info(), themed=False).encode(), "model.svg", "image/svg+xml"
+    )
+    Download(file)
