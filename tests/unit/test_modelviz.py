@@ -1409,3 +1409,123 @@ def test_feature_maps_is_bound_to_its_session_and_serves_a_file():
     image = next(n for n in walk(session.root) if type(n).__name__ == "_Mosaic")
     url = image.reactive_props()["src"]()
     assert url.startswith("api/file/")
+
+
+# ---- fx dataflow (IND-319) ----------------------------------------------------------------
+
+
+class FxNode:
+    def __init__(self, op, name, target, inputs=()):
+        self.op, self.name, self.target = op, name, target
+        self.all_input_nodes = list(inputs)
+
+
+def residual_nodes():
+    x = FxNode("placeholder", "x", "x")
+    conv1 = FxNode("call_module", "conv1", "fc1", [x])
+    relu = FxNode("call_function", "relu", types.SimpleNamespace(__name__="relu"), [conv1])
+    conv2 = FxNode("call_module", "conv2", "head.out", [relu])
+    mid = FxNode("call_function", "a", types.SimpleNamespace(__name__="a"), [conv2])
+    mid2 = FxNode("call_function", "b", types.SimpleNamespace(__name__="b"), [mid])
+    add = FxNode("call_function", "add", types.SimpleNamespace(__name__="add"), [mid2, x])
+    out = FxNode("output", "output", "output", [add])
+    weight = FxNode("get_attr", "w", "w")
+    return [x, weight, conv1, relu, conv2, mid, mid2, add, out]
+
+
+def fake_fx(monkeypatch, nodes=None, error=None):
+    def symbolic_trace(model):
+        if error:
+            raise error
+        return types.SimpleNamespace(graph=types.SimpleNamespace(nodes=nodes))
+
+    torch = types.SimpleNamespace(no_grad=contextlib.nullcontext)
+    fx = types.SimpleNamespace(symbolic_trace=symbolic_trace)
+    torch.fx = fx
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch.fx", fx)
+
+
+@pytest.mark.unit
+def test_inspect_fx_builds_the_dataflow_with_a_skip_edge(monkeypatch):
+    fake_fx(monkeypatch, residual_nodes())
+    info = modelviz.inspect_model(net(), graph="fx")
+    flow = info.flow
+    assert [n["op"] for n in flow["nodes"]][:3] == ["placeholder", "get_attr", "call_module"]
+    assert flow["nodes"][3]["target"] == "relu"  # a function's name, not its repr
+    assert [0, 7] in flow["edges"]  # the skip: the input feeds the add directly
+    assert info.flow_note == ""
+    again = modelviz.ModelInfo.from_json(info.to_json())
+    assert again.flow == flow and again.root == info.root
+
+
+@pytest.mark.unit
+def test_model_graph_flow_draws_connections_and_marks_the_skip(monkeypatch):
+    fake_fx(monkeypatch, residual_nodes())
+    info = modelviz.inspect_model(net(), graph="fx")
+    nodes, edges = modelviz.model_graph(info, depth=3, flow=True)
+    ids = [n["id"] for n in nodes]
+    assert "fc1" in ids and "head.out" in ids and "flow:3" in ids  # modules and the relu op
+    assert not any(i == "flow:1" for i in ids)  # the parameter read is not a layer
+    skip = next(
+        e for e in edges if e["source"].startswith("flow:placeholder") and e["target"] == "flow:7"
+    )
+    assert skip["color"] == "#be185d" and skip["width"] == 2.5 and skip["opacity"] == 0.9
+    plain = [e for e in edges if e["source"] == "fc1"]
+    assert plain and "color" not in plain[0]
+    # without flow=True it is still the plain tree
+    tree_nodes, _ = modelviz.model_graph(info, depth=3)
+    assert "flow:3" not in [n["id"] for n in tree_nodes]
+    from indah.components import Graph
+
+    Graph(nodes, edges, layout="layered", directed=True)  # a real Graph accepts it
+
+
+@pytest.mark.unit
+def test_inspect_fx_falls_back_with_a_reason(monkeypatch):
+    fake_fx(
+        monkeypatch, error=RuntimeError("symbolically traced variables cannot be used as inputs")
+    )
+    info = modelviz.inspect_model(net(), graph="fx")
+    assert (
+        info.flow is None
+        and "RuntimeError" in info.flow_note
+        and "showing the tree" in info.flow_note
+    )
+    nodes, edges = modelviz.model_graph(info, flow=True)  # no flow: the tree, not an error
+    assert nodes and any(e["id"].startswith("c:") for e in edges)
+    view = modelviz.ModelView(info, flow=True)
+    assert view.children[1]._source().startswith("torch.fx could not trace")
+    with pytest.raises(ValueError):
+        modelviz.inspect_model(net(), graph="onnx")
+
+
+@pytest.mark.unit
+def test_inspect_fx_without_torch_fx_keeps_the_tree(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch.fx", None)  # an import error
+    info = modelviz.inspect_model(net(), graph="fx")
+    assert info.flow is None and "not available" in info.flow_note
+
+
+@pytest.mark.unit
+def test_flow_json_is_validated():
+    base = modelviz.inspect_model(net())
+    good = {"nodes": [{"op": "placeholder", "name": "x", "target": "x"}], "edges": []}
+    modelviz.ModelInfo(base.root, good)
+    for bad in (
+        {"nodes": [], "edges": [[0, 1]]},
+        {"nodes": [{"op": "eval", "name": "x", "target": "x"}], "edges": []},
+        {"nodes": [{"op": "output", "name": "x" * 201, "target": "x"}], "edges": []},
+        {"nodes": [{"op": "output", "name": "x"}], "edges": []},
+        {"nodes": good["nodes"], "edges": [[0, True]]},
+        {"nodes": good["nodes"] * (modelviz.MAX_FLOW_NODES + 1), "edges": []},
+        {"nodes": good["nodes"], "edges": [[0, 0]] * (modelviz.MAX_FLOW_EDGES + 1)},
+        {"nodes": good["nodes"]},
+        "flow",
+    ):
+        with pytest.raises(ValueError):
+            modelviz.ModelInfo(base.root, bad)
+    text = json.loads(base.to_json())
+    text["surprise"] = 1
+    with pytest.raises(ValueError):
+        modelviz.ModelInfo.from_json(json.dumps(text))

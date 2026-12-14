@@ -277,3 +277,21 @@ The owner accepted the recommendation on every question below. Cutting a release
    Recommend yes; the real-torch job reports the overhead so the numbers can move.
 7. **Release split: 0.20.0 is the architecture view (useful alone), 0.21.0 adds training diagnostics?**
    Recommend yes. Cutting either release is your call, not part of this plan.
+
+## Amendment 2026-12-15 (IND-319): the dataflow comes from torch.fx, opt in
+
+ADR-0055 left dataflow out ("the module tree cannot show a skip connection") and parked it as IND-303. It
+is now in, small and opt in:
+
+- `inspect_model(model, graph="fx")` calls `torch.fx.symbolic_trace` (imported lazily; torch stays the
+  user's dependency) and keeps `flow = {nodes: [{op, name, target}], edges: [[from, to]]}` beside the tree,
+  with limits (5,000 nodes, 20,000 edges, names 200 characters) and the same validated JSON. `ModelView(...,
+  flow=True)` and `model_graph(..., flow=True)` draw modules, the operations between them and the input and
+  output; an edge that spans more than three operations (a skip connection) is thick and coloured.
+- **When it cannot trace** (data-dependent control flow, most Hugging Face models, which need their own
+  tracer) the plain tree is shown and `flow_note` says why. indah does not call `transformers`' tracer and
+  does not try custom tracers; that is the user's choice and a later card if wanted.
+- **Size:** the code is Python in `indah.modelviz`, about 120 lines. The Python-source cap was dropped
+  (ADR-0056 answers); the wheel, shell and dependency-count limits are unchanged and still gate.
+- **Security:** symbolic tracing runs the model's own `forward` on placeholders, so the rule is the rule of
+  every other reader here: the model comes from the user's code, never from a file a visitor sent.

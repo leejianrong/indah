@@ -9,6 +9,7 @@ from ..core import Chapter, Page
 from ..model_samples import (
     ATTENTION,
     CNN,
+    RESIDUAL,
     SYNTHETIC_LAYERS,
     TRACE_CNN,
     TRACE_MLP,
@@ -215,6 +216,18 @@ def slabs_check(pw) -> None:
     page.wait_for_function("() => document.querySelector('indah-x-layer-stack')._step === 7")
 
 
+def dataflow(ctx: indah.Context) -> indah.Component:
+    return modelviz.ModelView(modelviz.ModelInfo.from_json(RESIDUAL), depth=2, flow=True)
+
+
+def dataflow_check(pw) -> None:
+    from playwright.sync_api import expect
+
+    page = pw.page
+    expect(page.locator(".graph-canvas")).to_be_visible()
+    expect(page.get_by_text("Model architecture")).to_be_visible()
+
+
 CHAPTER = Chapter(
     slug="models",
     title="Models",
@@ -331,6 +344,20 @@ CHAPTER = Chapter(
                 "it needs the separate indah-modelviz package (a browser module), which the "
                 "docs' browser runtime does not install"
             ),
+        ),
+        Page(
+            slug="dataflow",
+            title="Skip connections",
+            summary=(
+                "A small residual network drawn by what feeds what, not by how it is nested: the "
+                "operations between layers (add, relu, flatten) are nodes, and a skip connection "
+                "is the thick pink line that jumps over a block. Built with torch.fx; a model it "
+                "cannot trace keeps the tree and says why."
+            ),
+            build=dataflow,
+            docs="models.md",
+            adr=(55, 56),
+            check=dataflow_check,
         ),
         Page(
             slug="diagram",
