@@ -128,6 +128,7 @@ jobs:
       # limit, edit that file in the pull request that needs the room.
       - name: Check the size budget
         run: |
+          set -o pipefail  # without it, tee hides a failing size_report.py and the gate never fails
           uv venv -q .size-venv
           uv pip install -q --python .size-venv dist/*.whl
           n=$(uv pip list --python .size-venv --format json | python3 -c "import json,sys; print(len(json.load(sys.stdin)) - 1)")

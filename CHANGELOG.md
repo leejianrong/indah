@@ -11,7 +11,12 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-21
+
+Model visualisation for PyTorch: see a network's architecture, its training, and an input (a picture, a drawn digit, a sentence) moving through it, as feature maps, neurons, attention heads, skip connections and a vision transformer's patches. torch is your dependency, never indah's: nothing here imports it at install time or adds a required package, and nothing loads a model from a file a visitor sent. The animated views (slabs, patches, the encoder block) live in a separate distribution, `indah-modelviz`, which is not part of this release. All of it is additive and off unless you import `indah.modelviz`. This release also takes the numbers 0.20.0 to 0.23.0, which were planned as steps (architecture, training, trace and attention, slabs) but are all in this one.
+
 ### Changed
+- **Size limits raised for model visualisation** (`docs/size-budget.json`): the wheel limit is 790,000 bytes (684,955 measured) and the sdist limit 2,340,000 (2,039,180 measured), for `indah.modelviz` (about 94 KB of source, 28 KB compressed). The shell, the lazy modules and the dependency count did not move.
 - **The Python-source size cap is gone** (`docs/size-budget.json`): it measured lines written, not what an install costs. The wheel, sdist, shell, lazy-module and dependency-count limits still gate, and the source size is still measured and printed.
 
 ### Added
@@ -47,12 +52,23 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ### Fixed
 
+- **The CI size gate could not fail**: `size_report.py` was piped to `tee` without `pipefail`, so an over-budget wheel still passed. It now fails the job.
 - **`FeatureMaps` served no image outside `inline=True`**: a session bound only four component classes to itself, so the mosaic never got its per-session file URL and showed nothing (the Studio page used `inline=True` and did not notice). Every component with a `bind` method is now bound, and `CustomComponent.session` exposes the session to a module component's props. Related: a file served while the factory wires the tree (a `Download` of bytes, a mosaic) was minted as `api/file/default/...`, which a per-session app could not resolve (a 404); the store now tells `Session` its id before the factory runs.
 
 ### Docs
+- **ADR-0053 accepted**: the owner accepted the recommendations on its three open questions (keep the 4 steps a second cap, keep `layout="auto"` as the default, accept `Timeline(link=graph)`).
 - **ADR-0056 questions answered** (IND-E35): the owner accepted all five recommendations (separate package under `packages/modelviz`, config-built random-weight models in real-torch tests, MLP caps of 64 neurons and 8 edges, `Upload` and `TextInput` first). The Python-source size cap is still under review.
 - **ADR-0055 (Accepted): model visualisation for PyTorch** (IND-282, epic IND-E34): a plan for an architecture view and training diagnostics built from the existing `Graph`, `Svg`, `Chart`, `Heatmap` and `Timeline`. torch stays the user's own dependency; nothing is built yet.
 - **ADR-0056 (Accepted): model explorer** (IND-E35): a plan for watching an input (a picture, a drawn digit, a text prompt) flow through fully connected networks, CNNs, vision transformers and text models, with feature maps, attention and animation. Python-only pieces first, the heavy renderer in a separate package; nothing is built yet.
+
+### Known limitations
+- The views are checked against fakes in the fast tests and against real torch (and a tiny Hugging Face model) in an informational CI workflow, not in `make check`.
+- `inspect_model(graph="fx")` needs a model `torch.fx` can trace; one with data-dependent control flow falls back to the module hierarchy with a note.
+- Attention capture needs a model built with eager attention (`attn_implementation="eager"`); fused attention never builds the weights (the guide has a recipe).
+- The picture views (`PatchView`, `PatchAttention`) and `LayerStack` are in `indah-modelviz`, installed separately, and are not in the docs site's browser runtime, so their Studio pages are local only.
+
+### Upgrading
+Nothing to do: no existing component or setting changes. The one behaviour change is internal and a fix: a component with a `bind` method (such as `FeatureMaps`) is now bound to its session, and a file served while the session is being built gets the right session id.
 
 ## [0.19.0] - 2026-12-08
 
