@@ -1,6 +1,6 @@
 # ADR-0053: Timeline, Graph element styles and Graph frames
 
-- Status: **Proposed** 2026-11-21 (for owner review)
+- Status: **Accepted** 2026-12-21 (the owner accepted the recommendations on the three open questions; the parts were built earlier)
 - Date: 2026-11-21
 - Deciders: Jian (owner)
 - Builds on: ADR-0048 (Graph), ADR-0013 (focus-owned inputs), ADR-0050 (Slider), ADR-0005 (additive changes)
@@ -92,9 +92,12 @@ generic "linked components" mechanism: `link=` is only Timeline to Graph.
   limits); each PR says so.
 - Three PRs, one per part, in the order above; part 3 needs part 2's style vocabulary.
 
-## Open questions for the owner
+## Open questions for the owner (answered 2026-12-21)
 
-1. Is capping play at 4 steps a second right, or should a hosted app be able to raise it with its own `Rate`?
-2. Should `layout="stable"` become the default? It is opt-in in the first build, so no existing graph moves.
-3. `Timeline(link=graph)` couples two components in the browser. Is that acceptable, or should frames play
-   from the Graph's own control strip instead?
+1. **Play speed cap.** Kept at 4 steps a second. A hosted app that needs faster play should use browser-side
+   frames (part 3), which send no events while playing. A way to raise the cap from an app's own `Rate` is not
+   built; add it only if a real app needs it.
+2. **`layout="stable"` as the default.** Not now: it would move every existing graph. `layout="auto"` stays
+   the default; revisit at a major version, with an "Upgrading" note.
+3. **`Timeline(link=graph)`.** Accepted: it couples the two in the browser so playing frames sends no events.
+   It stays narrow (Timeline to Graph only, no generic linking).
