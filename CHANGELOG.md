@@ -11,6 +11,9 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+### Docs
+- **The size numbers in `docs/RELEASING.md` are current** (0.24.0): the snapshot was from 2026-10-24.
+
 ## [0.24.0] - 2026-12-21
 
 Model visualisation for PyTorch: see a network's architecture, its training, and an input (a picture, a drawn digit, a sentence) moving through it, as feature maps, neurons, attention heads, skip connections and a vision transformer's patches. torch is your dependency, never indah's: nothing here imports it at install time or adds a required package, and nothing loads a model from a file a visitor sent. The animated views (slabs, patches, the encoder block) live in a separate distribution, `indah-modelviz`, which is not part of this release. All of it is additive and off unless you import `indah.modelviz`. This release also takes the numbers 0.20.0 to 0.23.0, which were planned as steps (architecture, training, trace and attention, slabs) but are all in this one.
