@@ -11,6 +11,9 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 
 ## [Unreleased]
 
+### Changed
+- **`indah.modelviz` is now a package** (no behaviour change): the 2,249-line module became ten files by concern (`info`, `graph`, `svg`, `training`, `tracing`, `png`, `featuremaps`, `mlp`, `attn`, `attn_views`). Every name that was importable from `indah.modelviz` still is, so `from indah import modelviz` and `modelviz.X` work as before. Code that patched a private name on the module now patches it where it is used (the tests did).
+
 ### Docs
 - **The size numbers in `docs/RELEASING.md` are current** (0.24.0): the snapshot was from 2026-10-24.
 

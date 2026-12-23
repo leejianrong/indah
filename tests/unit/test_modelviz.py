@@ -84,7 +84,7 @@ def test_schema_errors_are_value_errors(mutate):
 
 @pytest.mark.unit
 def test_module_count_limit(monkeypatch):
-    monkeypatch.setattr(modelviz, "MAX_MODULES", 3)
+    monkeypatch.setattr(modelviz.info, "MAX_MODULES", 3)
     ModelInfo(tree())
     t = tree()
     t["children"].append(leaf("fc3"))
@@ -263,7 +263,7 @@ def test_inspect_removes_hooks_and_restores_training_even_on_error(monkeypatch):
 
 @pytest.mark.unit
 def test_inspect_enforces_module_limit(monkeypatch):
-    monkeypatch.setattr(modelviz, "MAX_MODULES", 3)
+    monkeypatch.setattr(modelviz.info, "MAX_MODULES", 3)
     with pytest.raises(ValueError, match="modules"):
         modelviz.inspect_model(net())
 
@@ -399,7 +399,7 @@ def test_model_svg_escapes_hostile_names_and_respects_limits(monkeypatch):
     assert "<script>" not in text and "&lt;script&gt;" in text
     with pytest.raises(ValueError, match="depth"):
         modelviz.model_svg(deep_info(), depth=99)
-    monkeypatch.setattr(modelviz, "SVG_MAX_NODES", 2)
+    monkeypatch.setattr(modelviz.svg, "SVG_MAX_NODES", 2)
     with pytest.raises(ValueError, match="smaller depth"):
         modelviz.model_svg(deep_info(), depth=3)
 
@@ -480,15 +480,15 @@ def probe_env(monkeypatch):
     transfers = []
     bins = 4
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(no_grad=contextlib.nullcontext))
-    monkeypatch.setattr(modelviz, "_summarise", lambda torch, out, b: f"summary-{b}")
-    monkeypatch.setattr(modelviz, "_grad_norm", lambda torch, params: "grad")
+    monkeypatch.setattr(modelviz.training, "_summarise", lambda torch, out, b: f"summary-{b}")
+    monkeypatch.setattr(modelviz.training, "_grad_norm", lambda torch, params: "grad")
 
     def to_host(torch, tensors):
         transfers.append(list(tensors))
         # 2 layers: width 7 + bins values each, then two gradient norms
         return [float(i) for i in range(2 * (7 + bins))] + [0.5, 0.25]
 
-    monkeypatch.setattr(modelviz, "_to_host", to_host)
+    monkeypatch.setattr(modelviz.training, "_to_host", to_host)
     # the hook needs tensors that have .detach
     monkeypatch.setattr(Tensor, "detach", lambda self: self, raising=False)
     return transfers, bins
@@ -734,8 +734,8 @@ def trace_env(monkeypatch):
             return [0.0, 1.0, 0.5, 0.25, 0, 64, 128, 255, 300, -5, 7, 9]  # 8 payload bytes
         return [0.0, 1.0, 0.5, float("nan"), 0.1, 0.2, 0.3]
 
-    monkeypatch.setattr(modelviz, "_reduce", reduce)
-    monkeypatch.setattr(modelviz, "_to_host", to_host)
+    monkeypatch.setattr(modelviz.tracing, "_reduce", reduce)
+    monkeypatch.setattr(modelviz.tracing, "_to_host", to_host)
     return transfers
 
 
@@ -847,7 +847,7 @@ def test_trace_from_json_rejects_bad_documents(mutate):
 def test_trace_limits(monkeypatch):
     with pytest.raises(ValueError, match="larger"):
         modelviz.Trace.from_json("x" * (modelviz.TRACE_MAX_JSON_BYTES + 1))
-    monkeypatch.setattr(modelviz, "TRACE_MAX_LAYERS", 1)
+    monkeypatch.setattr(modelviz.tracing, "TRACE_MAX_LAYERS", 1)
     with pytest.raises(ValueError, match="at most 1 layers"):
         modelviz.Trace([1], sample_trace().layers)
     assert modelviz._evenly(5, 10) == [0, 1, 2, 3, 4]
@@ -859,8 +859,10 @@ def test_atrace_runs_off_the_loop_one_at_a_time(monkeypatch):
     import asyncio
     import time
 
-    monkeypatch.setattr(modelviz, "TRACE_QUEUE_SECONDS", 0.05)
-    monkeypatch.setattr(modelviz, "trace", lambda *a, **k: time.sleep(0.3) or sample_trace())
+    monkeypatch.setattr(modelviz.tracing, "TRACE_QUEUE_SECONDS", 0.05)
+    monkeypatch.setattr(
+        modelviz.tracing, "trace", lambda *a, **k: time.sleep(0.3) or sample_trace()
+    )
     modelviz.set_trace_limit(1)
 
     async def go():
@@ -1170,7 +1172,7 @@ class AttnModel:
 def attn_env(monkeypatch):
     transfers = []
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(no_grad=contextlib.nullcontext))
-    monkeypatch.setattr(modelviz, "_attn_reduce", lambda torch, w, n: ("dev", w.shape, n))
+    monkeypatch.setattr(modelviz.attn, "_attn_reduce", lambda torch, w, n: ("dev", w.shape, n))
 
     def to_host(torch, tensors):
         transfers.append(tensors)
@@ -1178,7 +1180,7 @@ def attn_env(monkeypatch):
         heads, t = shape[1], min(shape[-1], cap)
         return [float(i % 256) for i in range(heads * t * t)]
 
-    monkeypatch.setattr(modelviz, "_to_host", to_host)
+    monkeypatch.setattr(modelviz.attn, "_to_host", to_host)
     return transfers
 
 
