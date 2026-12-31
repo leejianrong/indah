@@ -228,17 +228,24 @@ async function lostSession(resp) {
 // answers once the event is dispatched (async handlers run in the background), so this adds no wait.
 let eventQueue = Promise.resolve();
 
-export function postEvent(id, event, payload) {
-  const body = JSON.stringify({ sid: sessionId(), component: id, event, payload: payload || {} });
-  eventQueue = eventQueue.then(() =>
-    fetch(apiUrl("api/event"), {
+// A rate-limited event (429) is retried after Retry-After, still inside the queue so order holds;
+// a dropped keystroke would otherwise leave the server with a prefix of what was typed (IND-329).
+async function sendEvent(body, tries = 6) {
+  for (let i = 0; i < tries; i++) {
+    const resp = await fetch(apiUrl("api/event"), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...routeHeaders() },
       body,
-    })
-      .then(lostSession)
-      .catch(() => {}),
-  );
+    });
+    if (resp.status !== 429 || i === tries - 1) return lostSession(resp);
+    const wait = Math.min(Number(resp.headers.get("Retry-After")) || 1, 5);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
+}
+
+export function postEvent(id, event, payload) {
+  const body = JSON.stringify({ sid: sessionId(), component: id, event, payload: payload || {} });
+  eventQueue = eventQueue.then(() => sendEvent(body).catch(() => {}));
 }
 
 // Upload one or more files as multipart/form-data (ADR-0017), on its own route so
