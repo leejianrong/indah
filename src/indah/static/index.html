@@ -406,8 +406,8 @@
       .slider-mark { position: absolute; top: 0; display: flex; flex-direction: column; align-items: center; transform: translateX(-50%); }
       .slider-mark i { width: 2px; height: 0.4rem; background: var(--muted); }
       .slider-mark small { font-size: 0.72rem; color: var(--muted); white-space: nowrap; }
-      input[type="text"], input[type="number"], input[type="date"], input[type="search"],
-      select, textarea {
+      input[type="text"], input[type="password"], input[type="number"], input[type="date"],
+      input[type="search"], select, textarea {
         font: inherit;
         width: 100%;
         padding: 0.55rem 0.75rem;
@@ -419,8 +419,8 @@
       }
       textarea { resize: vertical; line-height: 1.45; }
       input[type="text"]::placeholder, textarea::placeholder { color: var(--muted); }
-      input[type="text"]:focus, input[type="number"]:focus, input[type="date"]:focus,
-      input[type="search"]:focus, select:focus, textarea:focus {
+      input[type="text"]:focus, input[type="password"]:focus, input[type="number"]:focus,
+      input[type="date"]:focus, input[type="search"]:focus, select:focus, textarea:focus {
         outline: none;
         border-color: var(--primary);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
@@ -1378,7 +1378,7 @@
          560px is the shared narrow breakpoint (NARROW in src/stores.js); Table cards reuse it. */
       @media (max-width: 560px), (pointer: coarse) {
         button, select:not([multiple]), textarea,
-        input:is([type="text"], [type="number"], [type="date"], [type="search"]) {
+        input:is([type="text"], [type="password"], [type="number"], [type="date"], [type="search"]) {
           min-height: 44px;
         }
         button { min-width: 44px; }
