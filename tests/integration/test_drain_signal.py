@@ -177,3 +177,67 @@ def test_a_tab_that_never_leaves_is_ended_at_the_deadline(tmp_path, kind):
         tab.close()
         if proc.poll() is None:
             proc.kill()
+
+
+MOUNTED_APP = """
+from contextlib import asynccontextmanager
+
+from starlette.applications import Starlette
+from starlette.routing import Mount
+
+from indah import create_app
+
+ui = create_app(drain_seconds=3)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    restore = ui.state.drain.install_sigterm()
+    try:
+        yield
+    finally:
+        if restore:
+            restore()
+
+
+app = Starlette(routes=[Mount("/ui", ui)], lifespan=lifespan)
+"""
+
+
+def test_a_mounted_app_drains_when_the_parent_installs_the_handler_at_startup(tmp_path):
+    """The documented drain from a parent's shutdown hook never ran under uvicorn, which waits
+    for the open stream first (IND-328). Installing at startup drains, then exits."""
+    port = _free_port()
+    (tmp_path / "mounted.py").write_text(MOUNTED_APP)
+    argv = [sys.executable, "-m", "uvicorn", "mounted:app", "--port", str(port)]
+    proc = subprocess.Popen(
+        argv + ["--log-level", "warning"],
+        cwd=tmp_path,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    tab = None
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                if httpx.get(f"http://127.0.0.1:{port}/ui/health", timeout=1).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        tab = socket.create_connection(("127.0.0.1", port), timeout=5)
+        tab.sendall(
+            b"GET /ui/api/stream?sid=t1 HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        assert b'"type": "init"' in _read_until(tab, b'"type": "init"')
+        started = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        assert b'"type": "reconnect"' in _read_until(tab, b'"type": "reconnect"')
+        tab.close()
+        proc.wait(timeout=10)
+        assert time.monotonic() - started < 6
+    finally:
+        if tab is not None:
+            tab.close()
+        if proc.poll() is None:
+            proc.kill()

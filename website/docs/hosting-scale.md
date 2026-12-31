@@ -54,8 +54,27 @@ database is rebuilt, not carried over.
 - `create_app(drain_seconds=10)` sets the drain length; `drain_on_sigterm=False` leaves SIGTERM
   alone (you drain yourself).
 - Under `launch()` and `uvicorn app:app` the SIGTERM handler is installed for you. Under gunicorn
-  workers, a parent app that mounts indah, or anything else, call
-  `await app.state.drain.run()` from your own shutdown hook. A second SIGTERM stops at once.
+  workers or anything else, call `await app.state.drain.run()` from your own shutdown hook. A second
+  SIGTERM stops at once.
+- **A parent app that mounts indah** does not run indah's startup, and uvicorn runs the parent's
+  shutdown hook only after the open streams close, which they never do by themselves. Install the
+  handler from the parent's **startup** instead:
+
+  ```python
+  @asynccontextmanager
+  async def lifespan(app):
+      restore = ui.state.drain.install_sigterm()  # ui = the app you mounted
+      try:
+          yield
+      finally:
+          if restore:
+              restore()
+
+
+  app = Starlette(routes=[Mount("/ui", ui)], lifespan=lifespan)
+  ```
+
+  It returns `None` (and drains nothing) when the server is not uvicorn; drain from your own hook there.
 
 `LaunchHandle.drain()` does the same from code (`wait=False` returns as soon as the drain has begun);
 `stop()` is unchanged and does not wait for tabs, so call `drain()` first when you want them to move.

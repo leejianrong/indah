@@ -12,6 +12,7 @@ Earlier releases (0.1.0 to 0.2.2) are described on the
 ## [Unreleased]
 
 ### Fixed
+- **A mounted indah app can drain under uvicorn** (IND-328): the documented drain from the parent's shutdown hook never ran, because uvicorn waits for open streams first and a stream never ends by itself. New `app.state.drain.install_sigterm()`, called from the parent's startup, chains SIGTERM like `launch()` does; the docs now say so.
 - **`TextInput(password=True)` is styled like the other text fields** (IND-330): the shell's input rules listed text, number, date and search but not password, so the field showed the browser default.
 - **Typed text is no longer lost when `/api/event` is rate limited** (IND-329): the shell now retries an event answered `429`, after `Retry-After` and in order, up to six times. Before, a fast typist under `Limits(rate={"/api/event": ...})` ended with only the first few characters on the server and no message.
 

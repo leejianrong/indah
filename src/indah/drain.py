@@ -90,6 +90,17 @@ class Drain:
             self.end()
             await asyncio.sleep(0.05)  # let the end markers reach their streams
 
+    def install_sigterm(self) -> Callable[[], None] | None:
+        """Drain on SIGTERM when indah is mounted in a parent app (IND-328).
+
+        A parent that mounts indah does not run indah's own startup, so nothing chains SIGTERM,
+        and a drain from the parent's shutdown hook comes too late: uvicorn waits for open streams
+        before it runs that hook. Call this from the parent's **startup** (its lifespan, before
+        ``yield``) and call the function it returns at shutdown. ``None`` means nothing was
+        installed (not the main thread, or not uvicorn's handler): drain from your own hook."""
+        self.loop = asyncio.get_running_loop()
+        return chain_sigterm(self, self.loop)
+
     async def run(self) -> None:
         """:meth:`begin`, then :meth:`wait`."""
         self.begin()
